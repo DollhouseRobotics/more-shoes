@@ -45,6 +45,7 @@ class Stage1Cfg:
   resume_interval: int = 250  # native resumable state (overwritten in place)
   log_interval: int = 10
   flush_seconds: float = 20.0
+  compile: bool = True  # torch.compile the imagined step (CPU smoke runs may disable)
   seed: int = 1
   eval_seed: int = 12345
   example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse switcher

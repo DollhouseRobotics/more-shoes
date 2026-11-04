@@ -21,6 +21,10 @@ Stage 1.5 and Stage 2 are not implemented yet.
 
 ## Stage 1 quick start
 
+On a bare CUDA image, first install the EGL/GL libraries MuJoCo imports and the
+Python headers PyTorch's Triton kernels compile against:
+`apt-get install libegl1 libgl1 libglu1-mesa python3.12-dev build-essential`.
+
 ```bash
 uv sync --extra cu130        # or --extra cpu
 export HF_TOKEN=... MINIVERSE_API_TOKEN=...

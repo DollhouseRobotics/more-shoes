@@ -108,6 +108,11 @@ class Stage1Trainer:
     self.vector_steps = 0
     self.normalizers_fitted = False
     self.stats: dict[str, list[float]] = {}
+    # Fusing the imagined step removes the launch overhead of the unrolled FK
+    # (about 6 FK evaluations per step); numerics are checked against eager.
+    compile_fn = torch.compile if cfg.compile else (lambda f, **_: f)
+    self._step_fn = compile_fn(self._imagine_step, dynamic=False)
+    self._terminal_fn = compile_fn(self._terminal_features, dynamic=False)
 
   # --- shared calculations ------------------------------------------------
   def reward_terms(self, s_next, ref_next, action, prev_action):
@@ -121,8 +126,12 @@ class Stage1Trainer:
       self.soft_hi,
     )
 
-  def critic_features(self, lib, state, prev_action, ctx_n, clip, frame, ref_now, encoder):
-    remaining = (lib.lengths[clip] - 1 - frame).clamp(0, self.cfg.value_horizon_frames)
+  def remaining(self, lib, clip, frame) -> torch.Tensor:
+    """Clip frames left, saturated and scaled to [0, 1] (critic boundary input)."""
+    left = (lib.lengths[clip] - 1 - frame).clamp(0, self.cfg.value_horizon_frames)
+    return (left.float() / self.cfg.value_horizon_frames)[..., None]
+
+  def critic_features(self, state, prev_action, ctx_n, remaining, ref_now, encoder):
     return torch.cat(
       (
         O.local_state(state),
@@ -130,10 +139,31 @@ class Stage1Trainer:
         prev_action,
         encoder,
         O.anchor_errors(self.kin_torso, state, ref_now),
-        (remaining.float() / self.cfg.value_horizon_frames)[..., None],
+        remaining,
       ),
       -1,
     )
+
+  def _imagine_step(self, s, hist, prev, ctx_n, bias, ref_now, fut, remaining, noise):
+    """One differentiable imagined policy step (compiled as a unit)."""
+    cfg = self.cfg
+    enc = O.encoder_features(self.kin_torso, s, ref_now, fut)
+    feat = self.critic_features(s, prev, ctx_n, remaining, ref_now, enc).detach()
+    latent, codes, bounded = self.tracker.encode(enc)
+    action = self.tracker.decode(latent, hist.reshape(hist.shape[0], -1))
+    clipped = (action.abs() > cfg.action_clip).float().mean()
+    action = action.clamp(-cfg.action_clip, cfg.action_clip)
+    s_next = SI.compose(s, self.world.increment(O.local_state(s), action, ctx_n))
+    ref_next = fut[:, 0]
+    r = self.reward_terms(s_next, ref_next, action, prev)["total"]
+    p_fail = torch.sigmoid(self.world.failure_logit(R.failure_features(s_next, ref_next)))
+    obs = O.actor_observation(s_next, action, bias, self.default_q) + noise
+    hist = torch.cat((hist[:, 1:], obs[:, None]), 1)
+    return feat, codes.detach(), bounded.detach(), clipped, action, s_next, r, p_fail, hist
+
+  def _terminal_features(self, s, prev, ctx_n, ref_now, fut, remaining):
+    enc = O.encoder_features(self.kin_torso, s, ref_now, fut)
+    return self.critic_features(s, prev, ctx_n, remaining, ref_now, enc)
 
   def _record(self, **values) -> None:
     for k, v in values.items():
@@ -214,7 +244,8 @@ class Stage1Trainer:
     self.world.failure_norm.fit(R.failure_features(s1, ref1))
     ctx_n = normalize_context(st["context"])
     prev = hist[:, -1, 60:87]
-    cf = self.critic_features(self.lib, st["state"], prev, ctx_n, clip, frame, ref_now, enc)
+    rem = self.remaining(self.lib, clip, frame)
+    cf = self.critic_features(st["state"], prev, ctx_n, rem, ref_now, enc)
     self.critic.norm.fit(cf)
     cn = self.critic.norm
     a = O.LOCAL_STATE_DIM
@@ -276,22 +307,18 @@ class Stage1Trainer:
     survival = torch.ones(B, device=self.device)
     valid = torch.ones(B, device=self.device)
     ret = torch.zeros(B, device=self.device)
-    feats, rewards, dones, valids, codes0 = [], [], [], [], None
-    clip_frac = 0.0
+    feats, rewards, dones, valids, clip_frac = [], [], [], [], []
+    step = self._step_fn
     for t in range(H):
       ref_now, fut = reference_window(lib, clip, frame)
-      enc = O.encoder_features(self.kin_torso, s, ref_now, fut)
-      feats.append(self.critic_features(lib, s, prev, ctx_n, clip, frame, ref_now, enc).detach())
-      latent, codes, bounded = self.tracker.encode(enc)
+      noise = (2.0 * torch.rand(B, O.OBS_DIM, device=self.device) - 1.0) * self.noise
+      feat, codes, bounded, clipped, action, s_next, r, p_fail, hist = step(
+        s, hist, prev, ctx_n, bias, ref_now, fut, self.remaining(lib, clip, frame), noise
+      )
       if t == 0:
-        codes0, bounded0 = codes.detach(), bounded.detach()
-      action = self.tracker.decode(latent, hist.reshape(B, -1))
-      clip_frac += (action.abs() > cfg.action_clip).float().mean().item() / H
-      action = action.clamp(-cfg.action_clip, cfg.action_clip)
-      s_next = SI.compose(s, self.world.increment(O.local_state(s), action, ctx_n))
-      ref_next = fut[:, 0]
-      r = self.reward_terms(s_next, ref_next, action, prev)["total"]
-      p_fail = torch.sigmoid(self.world.failure_logit(R.failure_features(s_next, ref_next)))
+        codes0, bounded0 = codes, bounded
+      feats.append(feat)
+      clip_frac.append(clipped)
       end = (frame + 1 >= length - 1).float()
       d = end + (1 - end) * p_fail
       ret = ret + (gamma**t) * survival * r
@@ -300,15 +327,10 @@ class Stage1Trainer:
       valids.append(valid)
       survival = survival * (1 - d)
       valid = valid * (1 - end)
-      obs = O.add_sensor_noise(
-        O.actor_observation(s_next, action, bias, self.default_q), self.noise
-      )
-      hist = torch.cat((hist[:, 1:], obs[:, None]), 1)
       prev, s = action, s_next
       frame = torch.minimum(frame + 1, length - 1)
     ref_now, fut = reference_window(lib, clip, frame)
-    enc = O.encoder_features(self.kin_torso, s, ref_now, fut)
-    cf = self.critic_features(lib, s, prev, ctx_n, clip, frame, ref_now, enc)
+    cf = self._terminal_fn(s, prev, ctx_n, ref_now, fut, self.remaining(lib, clip, frame))
     feats.append(cf.detach())
     value_h = self.critic(cf)
     ret = ret + (gamma**H) * survival * value_h
@@ -329,7 +351,7 @@ class Stage1Trainer:
         "actor/grad_norm": gn.item(),
         "actor/encoder_grad_norm": enc_gn,
         "actor/decoder_grad_norm": dec_gn,
-        "actor/action_clip_fraction": clip_frac,
+        "actor/action_clip_fraction": torch.stack(clip_frac).mean().item(),
         **fsq_stats(codes0, bounded0),
       }
     )

@@ -167,6 +167,12 @@ limit warnings are expected at these budgets; constraint overflow is logged
   boundary. Imagination starts sample any stored state whose segment has at
   least one step; earlier history is reconstructed from the same segment with
   reset padding.
+- The imagined policy step (encoder features, FSQ tracker, dynamics, reward,
+  failure head, observation and critic features) is fused with
+  `torch.compile`. On the RTX 5090 at the specification batch (4096 x 32) it
+  takes 0.44 s per actor update instead of 7.06 s eager; actor gradients
+  match eager to 1.0e-7 relative error and rewards to 3e-6. Compilation costs
+  about 9 minutes once per process.
 - Learning rate: cosine from 2e-4 to 6e-6 over 250,000 iterations, then
   constant, applied to all three optimizers.
 
@@ -213,7 +219,7 @@ iteration training run.
 
 | Item | Value |
 | --- | --- |
-| Host | One new Vast.ai RTX 5090 instance, offer 52827180 (Nevada, 32 cores, 129 GB RAM), listed at $0.6685/h plus disk storage |
+| Host | One new Vast.ai RTX 5090 instance 59173213 from offer 52827180 (Nevada), billed at $0.7407/h including 200 GB disk (offer listed at $0.6685/h before storage) |
 | Initial budget | 40 rental hours or $30, whichever comes first; extended only with a recorded reason |
 | Disposition | Destroy the instance when the gates pass or a blocker makes more spending unproductive; durable evidence is kept on Miniverse and in the orb |
 | Configuration | `Stage1Cfg` defaults (4096 envs, 64-step fill, specification batch sizes), seed 1, eval seed 12345; only `--iterations` set |
