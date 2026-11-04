@@ -205,3 +205,56 @@ limit warnings are expected at these budgets; constraint overflow is logged
   `policy.py` and ONNX model for every switcher clip while recomputing the
   action with the training code; both are recorded in
   `exports/iter_*.json` and as `export/*` metrics.
+
+## Validation plan (recorded before launch)
+
+This is a finite validation of the Stage 1 implementation, not the 320,000
+iteration training run.
+
+| Item | Value |
+| --- | --- |
+| Host | One new Vast.ai RTX 5090 instance, offer 52827180 (Nevada, 32 cores, 129 GB RAM), listed at $0.6685/h plus disk storage |
+| Initial budget | 40 rental hours or $30, whichever comes first; extended only with a recorded reason |
+| Disposition | Destroy the instance when the gates pass or a blocker makes more spending unproductive; durable evidence is kept on Miniverse and in the orb |
+| Configuration | `Stage1Cfg` defaults (4096 envs, 64-step fill, specification batch sizes), seed 1, eval seed 12345; only `--iterations` set |
+| Corpus | Full pinned 50-hour corpus prepared on the host by `gpc-prepare-motions` |
+
+Commands (on the host, repository at the launch commit):
+
+```bash
+uv sync --extra cu130
+uv run gpc-prepare-motions --source data/bones-seed-50h --output data/motions
+uv run gpc-train-stage1 --motions data/motions --run-dir runs/stage1-val-5090 --iterations 20000
+uv run gpc-evaluate-stage1 --motions data/motions --run-dir runs/stage1-val-5090 \
+  --report runs/stage1-val-5090/preservation_report.json
+uv run gpc-check-miniverse BUNDLE@REVISION --motions 6 --report runs/stage1-val-5090/check.json
+```
+
+Acceptance gates, measured on the validation run unless stated:
+
+1. Mechanics: exactly 64 collection-only vector steps before the first update;
+   no non-finite loss; resume from `resume.pt` continues the same Miniverse
+   run and iteration count.
+2. Telemetry: metrics flushed during training with no gap above 30 s and no
+   unrecovered flush failure.
+3. Checkpoints: every saved policy checkpoint has a ready Miniverse revision;
+   native/ONNX parity at most 1e-4 on joint targets with zero FSQ code
+   mismatches; the closed-loop exported action differs from the training-code
+   action by at most 1e-4.
+4. Preservation: `eval/training_state_preserved = 1` at every evaluation and
+   the standalone `gpc-evaluate-stage1` report shows equal fingerprints and
+   per-env episode state with nonzero progress; episode-length metrics show
+   no drop to zero around evaluations.
+5. World model: final held-out pelvis position error at most 0.03 m at 1 step
+   and 0.10 m at 8 steps, each at least 50% below the first evaluation after
+   the initial fill.
+6. Real tracking: held-out validation-clip normalized return at least 0.25
+   above iteration 0 and validation success (no physical failure within the
+   evaluation window) of at least 50%; mean training episode length at least
+   twice its initial value.
+7. FSQ and actuators: encoder gradient norm above zero throughout; at least 3
+   of 7 levels used per scalar on average; tanh saturation below 50%; mean
+   actuator saturation below 20%.
+8. Published checkpoint: `gpc-check-miniverse` passes on the final checkpoint
+   revision and its switcher references survive longer than the untrained
+   baseline (about 1 s).
