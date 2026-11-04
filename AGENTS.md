@@ -95,6 +95,49 @@ static inspection, a clean import or an attractive recording alone.
   remains unverified. Do not claim correctness or full validation, fabricate
   results, or spend unapproved compute to hide the limitation.
 
+## Required Miniverse integration
+
+Implement metric logging and checkpoint publication with the
+[Miniverse SDK](https://github.com/DollhouseRobotics/miniverse-sdk), including
+its training dependencies. Read the SDK's current `miniverse agent-help
+training` and bundle/controller instructions before implementing the integration.
+Every training run, including smoke and validation runs, needs a private
+Dollhouse Robotics organization-owned Miniverse training run. Retain its run ID
+and durable metric spool across resume. Record the resolved configuration,
+seeds, dependency/code revisions, dataset manifest and robot asset identity.
+
+- Log optimization, real rollout, evaluation and throughput metrics throughout
+  training. Stage 1 must expose world-model prediction error, actor/critic
+  losses, real tracking errors and returns, failure/episode-length statistics,
+  FSQ usage/saturation and actuator saturation. Flush metrics at least every
+  30 seconds while training, and at checkpoint and shutdown boundaries.
+- Publish a Miniverse training checkpoint for every saved policy checkpoint,
+  using the exact exported inference models at the same training step. Pin a
+  ready source bundle revision with the actual robot, controller, required
+  reference examples and model interface. Keep native resumable checkpoints
+  separately; inference exports do not replace optimizer/replay/RNG state.
+- Build task-appropriate interactive controls. Trackers need a working motion
+  switcher over several named references. Stage 1.5 needs mastered and
+  challenging examples. Joystick policies need joystick controls. Include
+  frozen companion models when needed, such as the Stage 2 action decoder.
+  Videos, static previews and stale or placeholder weights do not satisfy this.
+- Verify export parity against native inference and exercise the published
+  checkpoint's controls and rollouts. Record run/checkpoint IDs, exact revision
+  links, export identities and validation results. Show evidence from the
+  actual published checkpoint rather than a different local model.
+- Use stable SDK idempotency keys and its durable retry/spooling behavior.
+  Preserve failed uploads for retry, make failures visible and do not report a
+  checkpoint as published until Miniverse confirms a ready revision. A resumed
+  run must not silently create a new run or overwrite checkpoint identity.
+- Keep credentials out of Git and logs. Source bundles, checkpoints and
+  reference examples must remain private unless public sharing is explicitly
+  authorized. Package only a small representative reference set, not the
+  private full corpus, in the interactive demonstration.
+
+Keep telemetry in the training lifecycle and Miniverse export/controller code
+in the export path. Do not couple stateless MDP terms to network I/O. Observe
+the training-state preservation rules below during checkpoint demonstrations.
+
 ## Preserve training episodes during side rollouts
 
 Evaluation, stratification, recording and diagnostics must never discard

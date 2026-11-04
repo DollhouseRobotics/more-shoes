@@ -38,6 +38,26 @@ Finite validation budgets, datasets and remaining porting decisions must be
 settled before launching training. A short validation run must establish
 correctness before full training.
 
+## Metrics and checkpoint Miniverses
+
+All training runs, including quick validation runs, must use the
+[Miniverse SDK](https://github.com/DollhouseRobotics/miniverse-sdk) to log
+metrics and publish checkpoints to a private Dollhouse Robotics Miniverse run.
+Flush metrics during training so runs can be monitored live. Retain the run ID
+across resume and record code, configuration, dataset and robot revisions.
+
+Every saved policy checkpoint must have a corresponding Miniverse checkpoint
+with the exact exported policy and an interactive demonstration suited to its
+task. Stage 1 trackers need a motion switcher with several example references;
+Stage 1.5 should include mastered and challenging examples. A future
+joystick-conditioned policy needs working joystick controls. A video or a
+Miniverse running different weights is not a checkpoint demonstration.
+
+Keep native resumable training checkpoints as well. Validate exported-policy
+parity and the checkpoint Miniverse, and report publication failures rather
+than silently dropping telemetry. Publishing to Miniverse does not authorize
+making private models or datasets public.
+
 ## Working on this project
 
 Read [AGENTS.md](AGENTS.md) for the planned MJLab-aligned package layout,

@@ -36,6 +36,12 @@ defaults for the new implementation.
   and [base tracking task](https://github.com/mujocolab/mjlab/blob/dcdf6ce519abfd2ea45e9503ae6fb650b75bb869/src/mjlab/tasks/tracking/tracking_env_cfg.py),
   pinned at `dcdf6ce519abfd2ea45e9503ae6fb650b75bb869`, for implementation
   defaults explicitly adopted here, not unpublished SuperMimic settings.
+- **Robot asset**: [Dollhouse Robotics robots](https://github.com/DollhouseRobotics/robots),
+  pinned at `3e5fc3bd29858213626cdf7711803aab8a09611d`, for the canonical
+  `g1_body25_head2` definition and colocated resources.
+- **Miniverse SDK**: [training-run and checkpoint instructions](https://github.com/DollhouseRobotics/miniverse-sdk/blob/4ca0e3064eedaf7d357e83c81f76f8dac24a9a7b/src/miniverse_sdk/agent_help/training.md),
+  inspected at `4ca0e3064eedaf7d357e83c81f76f8dac24a9a7b`. Pin the actual
+  SDK version used by the implementation and follow its matching API docs.
 - **ER**: [Extreme-RGMT, arXiv:2607.20110v1](https://arxiv.org/pdf/2607.20110v1),
   Table II, for the selected additional dynamics-randomization ranges, and
   Sections IV-C and V for Stage 1.5 stratification, PACE and STAR.
@@ -157,13 +163,16 @@ angle = 0 for both joints, giving action scale = 0.1 rad. These follow the
 current asset/robot configuration and require hardware identification; they
 are not BeyondMimic parameters or validated deployment gains.
 
-Use the Dollhouse 27-actuator MJCF from
-[`DollhouseRobotics/g1-gpc`, source revision 774eba3030ac01e4e0745fc430403d7c523a9e4e](https://github.com/DollhouseRobotics/g1-gpc/blob/774eba3030ac01e4e0745fc430403d7c523a9e4e/src/dollhouse_g1/assets/mjcf/g1_body25_head2.xml),
-whose SHA-256 is
-`542f9b60f6ab7650e0aa5c12311a72c9c5d3809497b0eff7f8b18b7e9aa86ed5`.
-The asset has not yet been transferred into this repository. Pin and transfer
-its required meshes/assets into the robot-owned asset directory described in
-`AGENTS.md` when implementing the robot configuration.
+Use the canonical Dollhouse 27-actuator `g1_body25_head2` definition from
+[`DollhouseRobotics/robots`, revision 3e5fc3bd29858213626cdf7711803aab8a09611d](https://github.com/DollhouseRobotics/robots/blob/3e5fc3bd29858213626cdf7711803aab8a09611d/src/dollhouse_robots/unitree_g1/g1_body25_head2.xml).
+Its MJCF SHA-256 is
+`f90cf1855b75c26f3a68f8384e9b809e30b5a7161b8239b9708d055b2600a863`.
+This source supersedes the earlier `g1-gpc` asset copy. Resolve the pinned
+definition and resources through the robot package, and keep project-specific
+actuation/configuration in the robot-owned directory described in `AGENTS.md`.
+Verify joint order, passive dynamics, meshes and runtime actuator semantics
+against the selected training contract. Do not silently select the fixed-camera
+variant, which has only 25 actuators despite its historical 27-DoF name.
 Use BeyondMimic's knees-bent default joint pose on retained joints, zero for
 otherwise unspecified joints and both neck axes. Materialize the joint-name
 mapping explicitly rather than relying on source-library joint order.
@@ -600,10 +609,17 @@ state showing preservation. Follow the evidence policy in `AGENTS.md`.
 
 ## Data splits and quick-run validation
 
+Use the private Dollhouse Robotics 50-hour basic motion corpus,
+[`dollhouserobotics/bones-seed-50hrs-dollhouse-g1`](https://huggingface.co/datasets/dollhouserobotics/bones-seed-50hrs-dollhouse-g1),
+for Stage 1 validation training. Resolve and pin its revision before download;
+verify the manifest, checksums, retarget joint mapping, rate and usable duration.
+Do not substitute a smaller corpus or add advanced/floor/get-up datasets without
+recording an explicit change of scope.
+
 Use source-motion-disjoint training and validation splits. Segmenting a source
 motion must not place related windows in both splits. Record source IDs,
-retargeting, filtering and retained clips in a versioned manifest; the actual
-corpus and filtering thresholds remain to be selected.
+retargeting, filtering and retained clips in a versioned manifest. The dataset
+revision, split and filtering thresholds remain to be recorded.
 
 Before a full run, check model prediction error on held-out real transitions
 and multi-step windows, then check that policy updates improve tracking in
@@ -615,9 +631,56 @@ boundaries separately. The evaluation-state preservation regression above is
 mandatory runtime validation; do not implement it as a committed unit test.
 Numeric acceptance gates and the quick-run budget remain open.
 
+## Miniverse metrics and checkpoint telemetry
+
+These requirements apply to every stage and every training run, including
+smoke, quick-validation and comparison runs. Implement them with the Miniverse
+SDK's training API and training dependencies. Each run must have a private
+Dollhouse Robotics organization-owned Miniverse training run, created from a
+ready source bundle revision. Record its run ID with the native run state and
+resume the same run and durable metric spool after an interruption.
+
+Log scalar metrics with explicit training steps and units throughout training.
+Flush at least every 30 seconds while training, and at checkpoint/shutdown
+boundaries, so monitoring can distinguish a live run from stalled telemetry.
+Keep local logs too. Record the resolved configuration, seeds, hardware,
+code/dependency revisions, dataset manifest and robot asset identity on the run.
+
+| Stage | Required metric coverage | Checkpoint Miniverse |
+| --- | --- | --- |
+| Stage 1 | Real tracking errors/returns, failure and episode-length statistics, held-out one-step/multi-step model error, actor/critic/model losses, FSQ usage/saturation, actuator saturation and throughput | Exact tracker encoder/FSQ/decoder inference path, selected robot and a working switcher over several named example references |
+| Stage 1.5 | Stage 1 diagnostics plus challenging-skill acquisition, mastered-skill retention, role sample counts and consolidation loss | Exact refined tracker with selectable mastered and challenging references |
+| Stage 2 | Training/held-out token loss, code statistics, closed-loop tracking/generation/failure metrics and throughput | Exact prior with frozen decoder and required sensor history, plus controls for its implemented conditioning |
+| Future joystick-conditioned training | Task returns, command-following errors, failures and throughput, alongside relevant optimizer metrics | Exact policy with working joystick controls |
+
+For every saved policy checkpoint, publish a corresponding Miniverse training
+checkpoint at the same step, replacing the run's declared inference models
+with that checkpoint's ONNX exports. Pin the robot/controller, sensor history,
+FSQ scaling, actuation and small representative reference bank in the source
+bundle. Export all models needed to run the policy, including frozen companion
+models when applicable. Do not upload the full private training corpus or
+unneeded world-model/optimizer data into an inference demonstration.
+
+Native resumable checkpoints remain required. Keep optimizer, replay, sampler,
+RNG, normalization and other training state in native storage; Miniverse
+inference models are not a replacement. Associate native checkpoint/export
+identities, step, Miniverse checkpoint ID and derived revision URL. Use stable
+idempotency keys, the SDK's durable spool and retries. Make failed metric or
+checkpoint uploads visible, retain them for retry and do not declare successful
+publication until Miniverse confirms a ready checkpoint revision.
+
+Validate native/export inference parity, then exercise the exact published
+checkpoint in Miniverse, including its task controls and representative
+rollouts. Videos and static previews may supplement this but do not replace
+the interactive checkpoint. Do not demonstrate different, stale or placeholder
+weights. Any recording attached as evidence must match the checkpoint revision.
+Preserve in-progress training episodes during all export/evaluation/recording
+side rollouts under the invariant above. Keep bundles and checkpoints private
+unless public sharing is separately authorized, and never commit credentials.
+
 ## Stage 1 remaining implementation details
 
-- Motion corpus/filter manifest and the unpublished sampler-estimator,
+- Dataset revision/split/filter manifest and the unpublished sampler-estimator,
   historical-weight, within-bin and distributed-statistic details listed above.
 - World-model feature normalization, state-loss scaling, simulator-context
   encoding and actuator-state requirements.
