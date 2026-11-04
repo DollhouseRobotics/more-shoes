@@ -1,0 +1,119 @@
+# Agent guidance
+
+## Specification and scope
+
+Read [the training specification](docs/gpc-mjlab-stage1-spec.md) before changing
+training behavior. Preserve accepted decisions and distinguish paper settings,
+public-code defaults and our adaptations. Record new agreed decisions there.
+The README describes the stages; it is not a second hyperparameter source.
+
+This bootstrap contains documentation only. Implement only the work requested
+in the current task. Do not launch full training, provision paid compute or
+modify shared infrastructure without the required authorization and budget.
+
+## Downstream MJLab architecture
+
+Depend on MJLab as an external, pinned dependency. Do not vendor or fork its
+simulation stack, shadow its `mjlab` namespace, or edit installed dependencies.
+Use the `src/gpc_mjlab` package when implementation begins. These are planned
+locations, not a request to create empty folders or abstractions up front.
+
+| Location | Responsibility |
+| --- | --- |
+| `pyproject.toml` and `uv.lock` | Package/dependency configuration, pinned MJLab version, CLI and task-plugin entry points |
+| `src/gpc_mjlab/asset_zoo/robots/dollhouse_g1/` | Dollhouse robot configuration, joint/body mapping, MJCF and required meshes; nominal actuation and asset provenance |
+| `src/gpc_mjlab/tasks/tracking/tracking_env_cfg.py` | Shared tracking environment construction from MJLab dataclass configs and manager terms |
+| `src/gpc_mjlab/tasks/tracking/config/dollhouse_g1/` | Dollhouse train/play environment variants and task registration, following MJLab's `env_cfgs.py` convention |
+| `src/gpc_mjlab/tasks/tracking/mdp/` | Task observations, motion commands/sampling, rewards, terminations, reset/randomization events and metrics |
+| `src/gpc_mjlab/tasks/tracking/rl/` | Stage-specific configuration and orchestration for tracker training, refinement and prior training |
+| `src/gpc_mjlab/rl/` | Learning components genuinely shared across stages, such as FSQ, networks, learned dynamics and rollout/replay storage |
+| `src/gpc_mjlab/scripts/` | Thin train, play, collect, evaluate and export entry points calling package code |
+| `docs/` | Authoritative spec, design decisions, dataset manifests and small validation reports |
+| `runs/`, `checkpoints/`, `data/` | Untracked run outputs, checkpoints and local datasets; use durable artifact storage for evidence |
+
+Follow the separation in MJLab's
+[architecture overview](https://github.com/mujocolab/mjlab/blob/dcdf6ce519abfd2ea45e9503ae6fb650b75bb869/docs/source/architecture_overview.rst)
+and [tracking task](https://github.com/mujocolab/mjlab/tree/dcdf6ce519abfd2ea45e9503ae6fb650b75bb869/src/mjlab/tasks/tracking):
+
+- MJLab owns simulation, scenes, entities, actuators, sensors and manager
+  lifecycles. Compose its `ManagerBasedRlEnvCfg` rather than duplicating the
+  environment loop.
+- Put stateless MDP calculations in functions. Use manager-term classes only
+  for state or cached setup, with explicit reset and lifetime behavior.
+- Keep robot configuration separate from task configuration. Resolve joint
+  and body names once; do not spread positional indexing assumptions across
+  the trainer.
+- Keep environment terms independent of optimizer and network internals.
+  Trainers consume explicit observations, state, reference and boundary data.
+- Use MJLab's `mjlab.tasks` plugin entry-point group and task registry where
+  compatible. Its default RSL-RL PPO runner is not our Stage 1 algorithm. Use
+  a project-owned training entry point when needed; do not force model-based
+  training or prior supervision into a PPO-shaped adapter.
+- Keep CLI files thin and configuration explicit. Reuse upstream helpers when
+  they satisfy the selected contract. Do not build a general framework, add
+  pass-through wrappers or create catch-all utility modules.
+- Verify port semantics. MJLab's reward manager applies timestep scaling by
+  default, while our selected tracking reward does not. Preserve spec units,
+  coordinate frames, history/noise behavior and timeout semantics explicitly.
+
+## Validation, not unit-test code
+
+Do not implement, add or commit unit tests in this repository. Do not create
+a `tests/` tree, pytest fixtures, mock-based suites, test-only dependencies or
+CI that runs a unit-test suite. Do not disguise a unit-test suite as validation
+scripts. This policy applies to all stages and to future bug fixes.
+
+Agents must instead provide irrefutable evidence for implementation claims.
+That means reproducible execution and measured outcomes, not confidence,
+static inspection, a clean import or an attractive recording alone.
+
+- Prefer short, bounded training-validation runs on the actual MJLab simulator
+  whenever practical and possible. Show that optimization advances and that
+  real rollout behavior improves, not just imagined return or training loss.
+- Exercise the affected runtime paths and failure/boundary cases. For a bug
+  fix, reproduce the failure before the change and run the same scenario
+  afterward where possible. Use matched seeds and controls when comparing
+  algorithms, widths, checkpoints or performance.
+- For each validation, record the code/dependency revisions, exact command,
+  resolved config, dataset manifest, seed, hardware, run budget, expected
+  result and measured result. Preserve logs and relevant curves, clips,
+  checkpoint identifiers or state snapshots as reviewable evidence.
+- Validate stage-specific behavior. Check real/model prediction agreement,
+  encoder/FSQ gradients and code usage for Stage 1; challenging-skill gains
+  and mastered-skill retention for Stage 1.5; held-out token prediction and
+  closed-loop generation/recovery for Stage 2. Validate checkpoint resume and
+  export when those paths change.
+- Use scratch probes or assertions to investigate invariants, then remove
+  temporary code before committing. Reusable training, evaluation and export
+  commands belong in the normal runtime package, not a parallel test system.
+  Commit concise reports or manifests when useful, not generated test code,
+  large checkpoints, raw motion data or secrets.
+- Run relevant formatting, linting, typing and configuration checks too.
+  They support runtime evidence; they do not replace it. Do not add a unit
+  test framework just to validate a change.
+- If hardware, data or budget prevents a required run, state exactly what
+  remains unverified. Do not claim correctness or full validation, fabricate
+  results, or spend unapproved compute to hide the limitation.
+
+## Preserve training episodes during side rollouts
+
+Evaluation, stratification, recording and diagnostics must never discard
+in-progress training episodes. Use a separate evaluation environment or
+snapshot the complete training environment and motion IDs/times, restore
+them in a `finally` block, disable training-sampler side effects, and leave
+episode counters and sampler slots unchanged. Preserve relevant observation
+history and per-environment randomization state too.
+
+Break replay sequences across an interrupted collection gap. Do not reset all
+training environments, finish sampling or zero counters afterward. Demonstrate
+preservation with a runtime validation scenario that seeds nonzero episode
+progress, motion clocks, rewards and length counters, invokes the side rollout
+and compares before/after state. Inspect episode-length metrics around the
+first evaluation. Do not commit that scenario as unit-test code.
+
+## Delivery
+
+Before reporting completion, provide the executed validation commands and
+decisive results, link the evidence and disclose limitations. State whether
+work is local, committed or pushed. Keep generated run output out of Git and
+never claim a successful training run from documentation-only changes.

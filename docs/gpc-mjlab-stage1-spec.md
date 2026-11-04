@@ -1,0 +1,878 @@
+# gpc-mjlab training specification
+
+Status: accepted Stage 1 formulation and Stage 1.5 adaptation; implementation
+details and validation gates remain as explicitly listed below. Stage 2 uses
+Robo-GPC's prior design with explicit decisions and pinned original-GPC code
+defaults; run budgets and the remaining porting details are still open.
+Last updated: 2026-11-04.
+
+This file is the implementation reference for the fresh `gpc-mjlab` repository,
+downstream of MJLab, targeting the Dollhouse G1. It specifies Stage 1 tracker
+training and Stage 1.5 challenging-skill acquisition with consolidation. The
+resulting tracker will later supply a frozen encoder and decoder for a student
+prior. The Stage 2 section records accepted architecture, token grouping,
+training and sampling choices and the remaining implementation gaps.
+
+No implementation or training run is authorized or started by this document.
+Existing ProtoMotions/Newton recipes are reference material, not implicit
+defaults for the new implementation.
+
+## Sources and precedence
+
+- **SM**: [SuperMimic, arXiv:2610.28480v1](https://arxiv.org/pdf/2610.28480v1),
+  especially Sections 3.1 through 3.3, Appendix A, Tables A.1 and A.4,
+  Algorithm A.1, Appendix D.1 and Table A.5.
+- **RG**: [Robo-GPC, Compliant Robotic Control with Generative Pretrained
+  Controllers, supplied ICLR 2027 manuscript](https://ampcode.com/user-content/attachments/9a3d32bc22a41600bbddfbe2b8e4597df680c6435112ac00d640953b4b6d6071-GPC_ROBO_-1.pdf),
+  especially Sections 3.1 and 3.2, Equation 1 and Appendix A.3.
+- **BM-code**: [BeyondMimic's original tracking configuration](https://github.com/HybridRobotics/whole_body_tracking/blob/9db915838b17785c6fec90c91fe80b95b147e1bd/source/whole_body_tracking/whole_body_tracking/tasks/tracking/tracking_env_cfg.py),
+  pinned at `9db915838b17785c6fec90c91fe80b95b147e1bd`, for restitution,
+  the training timeout and
+  [body-pose reference alignment](https://github.com/HybridRobotics/whole_body_tracking/blob/9db915838b17785c6fec90c91fe80b95b147e1bd/source/whole_body_tracking/whole_body_tracking/tasks/tracking/mdp/commands.py#L284-L294).
+- **BM-actuation**: [BeyondMimic's G1 actuator configuration and action scales](https://github.com/HybridRobotics/whole_body_tracking/blob/9db915838b17785c6fec90c91fe80b95b147e1bd/source/whole_body_tracking/whole_body_tracking/robots/g1.py),
+  at the same pinned revision, for nominal body-joint PD gains and the
+  action-scale rule.
+- **MJLab-code**: [G1 tracking setup](https://github.com/mujocolab/mjlab/blob/dcdf6ce519abfd2ea45e9503ae6fb650b75bb869/src/mjlab/tasks/tracking/config/g1/env_cfgs.py)
+  and [base tracking task](https://github.com/mujocolab/mjlab/blob/dcdf6ce519abfd2ea45e9503ae6fb650b75bb869/src/mjlab/tasks/tracking/tracking_env_cfg.py),
+  pinned at `dcdf6ce519abfd2ea45e9503ae6fb650b75bb869`, for implementation
+  defaults explicitly adopted here, not unpublished SuperMimic settings.
+- **ER**: [Extreme-RGMT, arXiv:2607.20110v1](https://arxiv.org/pdf/2607.20110v1),
+  Table II, for the selected additional dynamics-randomization ranges, and
+  Sections IV-C and V for Stage 1.5 stratification, PACE and STAR.
+- **GPC-code**: [ProtoMotions original-GPC prior experiment](https://github.com/NVlabs/ProtoMotions/blob/b43fc6fcfebb4996eb651dda8ea8ce981c5433a6/examples/experiments/gpc/prior.py),
+  pinned at `b43fc6fcfebb4996eb651dda8ea8ce981c5433a6`, together with its
+  inherited [optimizer defaults](https://github.com/NVlabs/ProtoMotions/blob/b43fc6fcfebb4996eb651dda8ea8ce981c5433a6/protomotions/agents/base_agent/config.py),
+  [supervised trainer](https://github.com/NVlabs/ProtoMotions/blob/b43fc6fcfebb4996eb651dda8ea8ce981c5433a6/protomotions/agents/supervised/agent.py),
+  [shared training loop](https://github.com/NVlabs/ProtoMotions/blob/b43fc6fcfebb4996eb651dda8ea8ce981c5433a6/protomotions/agents/base_agent/agent.py)
+  and [packaged SOMA runtime configuration](https://github.com/NVlabs/ProtoMotions/blob/b43fc6fcfebb4996eb651dda8ea8ce981c5433a6/data/pretrained_models/gpc_prior/soma_bones/resolved_configs.json).
+  This is implementation evidence, not proof of historical paper-run settings;
+  the packaged configuration was regenerated.
+- **Decision**: an explicit choice made while building this specification.
+
+For Stage 1, use published SuperMimic values wherever available. Override its policy
+representation with Robo-GPC's FSQ encoder/decoder contract so the tracker
+can serve as the teacher for a later generative controller. Explicit decisions
+in this file take precedence over either paper. If neither paper specifies a
+detail, record it as unresolved rather than silently importing an old recipe
+or framework default.
+
+For Stage 2, explicit decisions take precedence, followed by Robo-GPC's
+published prior settings, then GPC-code for missing settings. This fallback
+does not change the selected robot, sensor history, alignment, randomization
+or other task contracts, and does not apply to Stage 1 or Stage 1.5 optimizers.
+Record adaptations needed for MJLab rather than copying the SOMA task wholesale.
+
+This is a hybrid method, not an exact reproduction of either paper. In
+particular, SuperMimic uses a continuous latent and Robo-GPC trains its tracker
+with PPO. We choose SuperMimic's model-based policy optimization and
+Robo-GPC's discrete representation.
+
+## Confirmed method and teacher contract
+
+| Item | Selected contract | Source |
+| --- | --- | --- |
+| Training method | Deterministic actor improved by backpropagation through time through a learned dynamics model; not PPO | SM, Decision |
+| Collection policy | Current tracker with additive action noise; store the executed noisy action in replay | SM Section 3.1 |
+| World-model training | Autoregressive prediction on logged replay windows and executed actions | SM Section 3.2 |
+| Policy update | Critic-bootstrapped imagined return with differentiable survival weights | SM Section 3.3 |
+| Critic training | Squared error to fixed, detached lambda-return targets from imagined transitions | SM Equation 3 |
+| Model during actor update | Freeze model weights while retaining derivatives through model inputs and imagined state transitions | SM |
+| Encoder and decoder | Train jointly through the imagined tracking objective and the FSQ straight-through estimator | Decision combining SM and RG |
+| Reference encoder | Compress the future reference window into 16 latent scalars; apply FSQ before decoding | RG |
+| Decoder | Consume quantized latent and local proprioceptive history; no direct reference-motion, global trajectory or privileged-state bypass | RG, with SM history |
+| Actor privilege restriction | Do not expose ground-truth base linear velocity or anchor position as decoder sensor inputs | RG Section 3.2 |
+| Privileged training inputs | World model and critic may use physical state and realized simulator context; these are not decoder inputs | SM, RG |
+| Eventual teacher separation | Encoder produces discrete codes; decoder must operate from local observations and those codes without needing the reference encoder at inference | RG |
+
+Use the BeyondMimic body-pose alignment specified below for the motion
+reference. This explicit decision supersedes Robo-GPC Section 3.2's ambiguous
+reanchoring description, including its reference-heading wording. Reference
+features and actor observation conventions are specified below. The existing
+repository is not an implicit authority for any other unselected setting.
+
+## FSQ and network sizes
+
+| Component | Selected value | Source |
+| --- | --- | --- |
+| FSQ scalar dimensions | 16 | RG Appendix A.3, Decision |
+| Quantization levels per scalar | 7 | RG Appendix A.3, Decision |
+| FSQ forward operation | Tanh-bound each encoder scalar, multiply by 3, then round to an integer in -3 through 3 | RG Equation 1 with 7 levels |
+| Decoder latent scaling | Divide integer codes by 3, giving seven values in [-1, 1]; retain integer codes for storage/export | Decision |
+| Rounding gradient | Straight-through estimator | RG Section 3.1 |
+| Learned codebook | None; FSQ supplies an implicit codebook | RG |
+| Motion encoder hidden widths | 2048, 1024, 512, 256 | SM Table A.4 |
+| Motion encoder output width | 16, replacing SM's continuous 32D latent | RG, Decision |
+| Future-reference window | 10 consecutive future policy frames, offsets +1 through +10; at 50 Hz, +20 through +200 ms | SM frame count; Decision for offsets |
+| Decoder hidden widths | 2048, 1024, 512, 256 | SM Table A.4 |
+| Decoder observation history | Last 10 observations, oldest to newest, with channels, noise and reset padding specified below | SM frame count; Decision for layout |
+| Decoder output width | 27 normalized joint-setpoint actions; mapping specified below | Target robot, Decision |
+| Dynamics hidden widths | 2048, 2048, 2048 | SM Table A.4 |
+| Critic hidden widths | 256, 128 | SM Table A.4 |
+| Goal interfaces in this scope | Motion tracking only; no velocity interface or additional goal encoders | Decision, Stage 1 scope |
+
+Robo-GPC does not publish encoder/decoder hidden widths. Therefore it does not
+override SuperMimic's published widths. Do not substitute the current
+repository's 1024, 1024, 1024, 512, 256 actor architecture and label it a
+Robo-GPC paper setting.
+
+The selected quantizer follows the written paper equation, whose bound is the
+floor of half the level count. Some public implementations instead use a bound
+of approximately 3.49965 for seven levels. That changes quantization boundaries
+and must not be substituted silently. Dividing the rounded codes by 3 changes
+only decoder input scale, not quantization boundaries or code cardinality.
+Use the same scaling during collection, imagination and deployment. This
+normalization is our choice, not a confirmed Robo-GPC paper setting.
+
+## Nominal body-joint actuation
+
+Use BeyondMimic's nominal G1 PD gains and action scales for the 25 retained
+body joints, mapped by joint name onto the Dollhouse asset. These values are
+authoritative over incidental defaults in the current tracker. MJLab supplies
+the actuator implementation; its unmodified 29-DoF robot configuration is not
+the Dollhouse robot.
+
+The joint target is the default pose plus the per-joint action scale times the
+normalized action, not a residual added to the reference joint pose.
+BeyondMimic defines the scale as 0.25 times nominal effort limit divided by
+nominal proportional gain. Its gains use natural frequency 10 Hz and damping
+ratio 2, with the motor-group armatures in BM-actuation. Preserve the source
+constants and formulas rather than treating rounded table values as exact.
+
+| Retained body-joint group | Nominal Kp | Nominal Kd | Nominal effort limit, N m | Action scale, rad per action unit |
+| --- | --- | --- | --- | --- |
+| Hip pitch/yaw and waist yaw | 40.179238 | 2.557890 | 88 | 0.547546 |
+| Hip roll and knees | 99.098428 | 6.308802 | 139 | 0.350661 |
+| Ankle pitch/roll and waist pitch/roll | 28.501246 | 1.814446 | 50 | 0.438577 |
+| Shoulder axes, elbows and wrist roll | 14.250623 | 0.907223 | 25 | 0.438577 |
+
+The selected PD-gain and motor-strength randomizers act around these nominal
+parameters. Keep action scales fixed at their nominal values; do not
+recalculate them from randomized gains or effort limits and thereby change
+the action interface or cancel part of the intended randomization.
+
+BeyondMimic's wrist pitch/yaw joints do not exist on Dollhouse and are omitted.
+The two Dollhouse neck joints have no BeyondMimic counterpart. Use provisional
+Dollhouse values Kp = 20, Kd = 1.068142, effort limit = 8 N m and nominal
+angle = 0 for both joints, giving action scale = 0.1 rad. These follow the
+current asset/robot configuration and require hardware identification; they
+are not BeyondMimic parameters or validated deployment gains.
+
+Use the Dollhouse 27-actuator MJCF from
+[`DollhouseRobotics/g1-gpc`, source revision 774eba3030ac01e4e0745fc430403d7c523a9e4e](https://github.com/DollhouseRobotics/g1-gpc/blob/774eba3030ac01e4e0745fc430403d7c523a9e4e/src/dollhouse_g1/assets/mjcf/g1_body25_head2.xml),
+whose SHA-256 is
+`542f9b60f6ab7650e0aa5c12311a72c9c5d3809497b0eff7f8b18b7e9aa86ed5`.
+The asset has not yet been transferred into this repository. Pin and transfer
+its required meshes/assets into the robot-owned asset directory described in
+`AGENTS.md` when implementing the robot configuration.
+Use BeyondMimic's knees-bent default joint pose on retained joints, zero for
+otherwise unspecified joints and both neck axes. Materialize the joint-name
+mapping explicitly rather than relying on source-library joint order.
+
+Policy control is 50 Hz; physics is 200 Hz with four steps per action. Retain
+effort saturation and physical joint constraints. Do not directly clamp PD
+targets to joint-position limits: low-gain targets also request torque. Any
+additional action bound must be broad, shared by real and imagined execution,
+and validated with saturation metrics before selection; no numerical bound
+has yet been chosen. Ported actuator and deployment parity must be checked.
+
+## Observations, history and sensor noise
+
+Use SuperMimic's proprioceptive observation and last-10-observation history,
+adapted from the paper's 29 actuators to Dollhouse's 27. The motion encoder
+receives 10 future reference frames. These are separate temporal inputs: the
+decoder receives past/current robot observations and the FSQ latent, not the
+future reference frames directly.
+
+| Per-frame observation | Dollhouse dimensions | Additive sensor-noise distribution | Source |
+| --- | --- | --- | --- |
+| Joint positions relative to the default pose | 27 | Uniform [-0.01, 0.01] rad per dimension | SM Table A.1, Decision |
+| Joint velocities | 27 | Uniform [-0.5, 0.5] rad/s per dimension | SM Table A.1, Decision |
+| Base angular velocity from the IMU | 3 | Uniform [-0.2, 0.2] rad/s per dimension | SM Table A.1, Decision |
+| Gravity projected into the base frame | 3 | Uniform [-0.05, 0.05] per dimension | SM Table A.1, Decision |
+| Previous normalized action | 27 | No additional sensor corruption | SM Table A.1, Decision |
+
+Each observation has 87 scalars. The last 10 observations include the current
+observation and nine preceding observations, each paired with its previous
+action. This gives 870 history scalars and, with the selected 16D latent, 886
+decoder inputs. These dimensions are derived; the corresponding stock-G1
+paper observation has 93 scalars per frame.
+
+The decoder does not receive base linear velocity, absolute root position,
+privileged simulator context or a direct reference-motion input. Joint
+positions are offsets from the default pose, not the absolute positions used
+by the existing SuperMimic-style tracker.
+
+Sensor noise is sampled outside the deterministic world model. Use the same
+sensor-noise distributions for the actor in real collection and imagined
+rollouts; the model supplies noise-free observations before actor corruption
+as in SM Sections 3.1 through 3.3. Do not make the model learn the sensor-noise
+realization. Sensor noise is separate from the Gaussian action noise used
+during collection and from persistent joint-calibration randomization.
+
+Use the asset's pelvis IMU frame for gyro and projected gravity, with an
+explicit transform if the deployment IMU mounting differs. Joint observations
+use the canonical 27-joint action order. Sample fresh, independent uniform
+sensor noise per dimension and timestep; retain that sampled frame unchanged
+when it moves into history. During imagination, carry the real seed history
+and append newly predicted, corrupted observations rather than redrawing old
+noise.
+
+Flatten history oldest to newest. At reset, repeat the first sampled sensor
+observation ten times with zero previous-action entries. Thereafter previous
+action is the executed normalized command, including collection noise and any
+selected action clipping, before joint scaling. Use that same action
+convention for smoothness. Joint-calibration bias is specified separately in
+the physical-randomization section.
+
+## Motion-reference and reward alignment
+
+Use BeyondMimic's body-pose reward alignment for the motion reference,
+including the future window supplied to the encoder. Applying that alignment
+to a future encoder window is our adaptation, not a published SuperMimic or
+Robo-GPC implementation detail.
+
+| Component | Selected contract | Source |
+| --- | --- | --- |
+| Anchor body | Dollhouse `torso_link`, distinct from the failure-check pelvis | BM-code, Decision |
+| Horizontal anchor | Actual robot torso X and Y | BM-code, Decision |
+| Vertical anchor | Current reference torso Z, not actual robot torso Z | BM-code, Decision |
+| Heading alignment | Rotate reference body poses toward actual robot torso heading using the yaw-only component of robot-anchor orientation times inverse reference-anchor orientation | BM-code, Decision |
+| Body positions and orientations | Apply the same rigid transform to both, preserving the reference body's configuration | BM-code, Decision |
+| Global anchor rewards | Compare actual anchor position and orientation against the original, unaligned global reference | BM-code, Decision |
+| Body velocity rewards | Retain world-frame reference linear and angular velocities, as in BeyondMimic | BM-code, Decision |
+
+For the encoder window, compute one transform from the current robot and
+current reference torso poses and apply it to all future reference poses.
+Subtract the current reference torso position, rotate by the selected yaw-only
+alignment, and translate to robot torso XY and current reference torso Z.
+Do not independently recenter every future frame: that would erase the
+reference's intended root displacement through the window. This extension to
+future frames is an explicit implementation choice.
+
+This alignment removes current horizontal displacement and heading mismatch
+from the body-pose target while retaining reference height and roll/pitch
+structure. Separate global anchor rewards retain the global tracking objective.
+It does not authorize a direct reference or global-state input to the decoder.
+After the selected alignment, express encoder torso positions relative to
+the current actual torso position, with axes rotated by current robot yaw.
+Express orientations and velocity vectors in those same yaw-local axes.
+Rotate reference encoder velocities by the alignment rotation before this
+coordinate conversion; reward velocities remain the original world-frame
+targets, as already selected. The alignment is frozen across each future
+window, not differentiated as a time-varying coordinate frame within it.
+
+| Per-future-frame encoder feature | Scalars |
+| --- | --- |
+| Aligned torso position | 3 |
+| Aligned torso orientation, first two rotation-matrix columns | 6 |
+| Aligned torso linear velocity | 3 |
+| Aligned torso angular velocity | 3 |
+| Reference joint positions in canonical action order | 27 |
+| Reference joint velocities in canonical action order | 27 |
+
+Each frame has 69 scalars. Concatenate frames chronologically, +1 through
++10 policy steps, for 690 encoder inputs at 50 Hz. Joint reference positions
+are absolute joint angles; the decoder's measured joint-position offsets
+remain relative to its default pose. This complete feature/offset convention
+is our explicit adaptation, not fully specified by either paper. Clip-end
+padding is defined in the episode-boundary section below.
+
+## Rewards
+
+Use SuperMimic Table A.2's motion-tracking reward terms, weights, exponential
+scales and reductions, with the previously selected BeyondMimic alignment.
+Use the same objective for simulator collection and imagined policy returns;
+compute rewards analytically from physical or predicted state as specified in
+the world-model section below.
+
+| Term | Weight | Kernel scale | Error or penalty |
+| --- | --- | --- | --- |
+| Body position | 1.0 | 0.3 m | Mean squared Euclidean position error across tracked bodies after the selected body-pose alignment |
+| Body orientation | 1.0 | 0.4 rad | Mean squared rotation-angle error across tracked bodies after the selected body-pose alignment |
+| Body linear velocity | 1.0 | 1.0 m/s | Mean squared Euclidean world-frame linear-velocity error across tracked bodies |
+| Body angular velocity | 1.0 | 3.14 rad/s | Mean squared Euclidean world-frame angular-velocity error across tracked bodies |
+| Global anchor position | 0.5 | 0.3 m | Squared Euclidean position error against the original global reference |
+| Global anchor orientation | 0.5 | 0.4 rad | Squared rotation-angle error against the original global reference |
+| Action smoothness | -0.1 | Not applicable | Squared Euclidean norm of current minus previous normalized action |
+| Joint limits | -2.0 | Not applicable | Sum over joints of max(0, q - upper bound) + max(0, lower bound - q) |
+
+For each tracking term, apply the exponential after reducing the squared
+error: reward = weight times exp(-error / scale squared). Do not average
+per-body exponentials instead. Orientation error is the magnitude of the
+relative rotation's logarithm, not a difference between quaternion components.
+The two regularizers are weighted penalties, not exponential rewards.
+
+The paper labels the two global terms as root position and orientation. Using
+their coefficients on the previously selected BeyondMimic torso anchor is an
+explicit adaptation; the pelvis remains the separate failure-check body.
+Track the following 15 link origins, adapting BeyondMimic's 14 semantic bodies
+to Dollhouse and adding its head. Use link-origin velocities, not COM
+velocities, consistently in references, simulator and differentiable kinematics:
+
+- `pelvis`, `torso_link`, `head_tilt_link`.
+- Left and right `hip_roll_link`, `knee_link`, `ankle_roll_link`.
+- Left and right `shoulder_roll_link`, `elbow_link`, `wrist_hand_link`.
+
+Use a soft-limit interval centered on each physical joint range with 0.9
+times its width, following MJLab's G1 default, and apply the selected -2
+penalty outside that interval. Physical hard limits remain unchanged. The
+0.9 factor is an explicit implementation choice, not stated in SuperMimic.
+
+Remove contact/self-collision reward penalties. Do not add energy, torque,
+foot-slip or alive terms to this selected reward. Physical contact and joint
+constraints remain enabled; removing a reward penalty does not remove them.
+SuperMimic explains the collision-penalty removal as eliminating a stochastic
+action-noise exploit that has no payoff in deterministic imagined rollouts; it
+does not explain the reduction of joint-limit weight from -10 to -2.
+
+Use the weighted Table A.2 sum per policy step, without an additional control
+dt multiplier. SuperMimic does not state that overall scaling; this is our
+explicit choice at the selected 50 Hz rate. Use the executed normalized action
+for smoothness, with a zero previous action at reset. Keep reward units
+consistent between simulator, replay targets, imagination, critic and motion
+sampling. The maximum unpenalized tracking reward is 5 per step; do not use a
+different reward scale when normalizing sampler returns.
+
+## Terminations and training timeout
+
+Use SuperMimic's hard failure conditions during real simulator collection,
+with BeyondMimic's 10-second training time limit. The failure-check body is the
+pelvis, distinct from the torso used for motion alignment. Map it explicitly
+to the Dollhouse asset rather than inheriting MJLab's torso termination anchor.
+
+| Condition | Selected contract | Source |
+| --- | --- | --- |
+| Height failure | Absolute difference between actual and original reference pelvis world Z exceeds 0.25 m | SM Appendix A, Decision |
+| Tilt failure | Absolute difference between the Z components of unit world gravity expressed in reference and actual pelvis frames exceeds 0.8 | SM Appendix A, Decision |
+| Combined failure | Terminate if either height or tilt failure is true | SM Appendix A |
+| End-effector deviation | No termination check | SM Appendix A, Decision |
+| Horizontal drift or yaw error | No additional hard termination check | SM Appendix A, Decision |
+| Training timeout | Truncate an episode after 10 seconds of elapsed episode time, measured from its reset rather than from reference-clip time | BM-code, Decision |
+
+Compute failure checks from clean simulator state and the matching reference,
+not noisy actor observations. The tilt threshold is dimensionless, not 0.8
+radians; for an upright reference it corresponds to about 78 degrees. It
+compares against reference tilt rather than requiring an upright robot.
+
+Keep physical failure and time-limit truncation distinct in replay and reset
+bookkeeping. A healthy 10-second timeout must not be labeled as a physical
+failure for the world model's termination predictor. Break replay windows at
+every reset; no model-fitting sequence may cross into a new episode.
+
+Retain SuperMimic's differentiable predicted failure probability and cumulative
+survival weights in imagined actor/critic rollouts, rather than applying a
+hard threshold that cuts their gradients. Episode-boundary handling is below.
+
+## Initialization and episode boundaries
+
+Reset to the selected motion/start time with the reference joint pose, base
+pose and matching velocities. Then apply independent uniform BeyondMimic-style
+reset perturbations using the following ranges; these are not mid-episode
+pushes. Do not add an RGMT fall-recovery reset or assistance curriculum.
+
+| Reset perturbation | Range |
+| --- | --- |
+| Base position X/Y | [-0.05, 0.05] m each |
+| Base position Z | [-0.01, 0.01] m |
+| Base roll/pitch | [-0.1, 0.1] rad each |
+| Base yaw | [-0.2, 0.2] rad |
+| Joint position | [-0.1, 0.1] rad per joint, limited to physical joint bounds |
+| Base linear velocity X/Y | [-0.5, 0.5] m/s each |
+| Base linear velocity Z | [-0.2, 0.2] m/s |
+| Base angular velocity roll/pitch | [-0.52, 0.52] rad/s each |
+| Base angular velocity yaw | [-0.78, 0.78] rad/s |
+
+Treat the 10-second cap as artificial truncation. Bootstrap from the final
+pre-reset state and its continuing reference, never from the next episode's
+reset observation. Stop real and imagined trajectories at actual motion-clip
+completion, treat that boundary as finite-task terminal with zero value tail,
+and keep it distinct from physical-failure labels. If failure and timeout
+coincide, physical failure takes precedence. Do not wrap or replace the robot
+state at a motion boundary without ending the replay sequence.
+
+For encoder lookups past clip end, hold the final pose and use zero reference
+velocities in padded frames. This stationary extension is only for fixed-size
+encoder lookups; it does not extend the actual task beyond clip completion.
+Mask return targets at that completion boundary. Seeded imagined trajectories
+can continue across an artificial timeout only while the same clip remains
+available; they must not imagine a reset discontinuity.
+
+## World model and privileged critic
+
+Use pelvis position, orientation, linear/angular velocity and all 27 joint
+positions/velocities as physical state. This is 67 stored scalars with a
+quaternion orientation. Use an explicit WXYZ quaternion storage convention
+and joint-name order, independent of the previous XYZW implementation.
+Normalize rotations and model orientation changes as tangent-space rotation
+increments composed with the current orientation, not componentwise additions.
+
+| Component | Selected contract |
+| --- | --- |
+| Dynamics | Deterministic local-frame state-increment predictor, conditioned on executed action and realized physical context |
+| Kinematics | Differentiable forward kinematics from generalized state; derive tracked link poses and link-origin velocities rather than predicting each link independently |
+| Observation head | Analytic clean observations from state, previous action and calibration context; add sensor noise outside the model |
+| Reward head | Analytic selected reward from state/reference/action, using the same reductions and scale as the simulator |
+| Failure head | Learned failure probability trained on hard physical-failure labels, not timeouts or clip completion; retain its differentiable survival contribution |
+| Critic | Privileged state, realized context, previous action, future reference window, explicit original-global anchor tracking errors, and clip-boundary information |
+
+Keep absolute pelvis pose available for global rewards, but encode dynamics
+features/increments in a local frame to avoid making flat-ground physics
+depend on arbitrary global XY or yaw. Apply deterministic coordinate and
+normalization transforms consistently in real and imagined paths. Carry
+actor observation history and calibration context through imagination; do not
+replace them with privileged observations. If the chosen MJLab actuator has
+internal dynamical state, include that state in replay/model inputs rather
+than assuming generalized coordinates alone are Markov.
+
+Fit dynamics on the selected 8-step autoregressive windows and failure labels
+with binary cross-entropy. Analytic observation/reward heads have no learned
+head losses. Retain SM's frozen-model-weight BPTT, 32-step imagination and
+imagined lambda-return critic fitting. Exact feature/target normalization and
+relative state-loss scaling remain implementation details to specify and
+validate, not silently inherited paper values.
+
+## Optimizers and learning-rate schedule
+
+| Hyperparameter | Selected value | Source |
+| --- | --- | --- |
+| World-model optimizer | Adam | SM Table A.5 |
+| Actor optimizer | Adam | SM Table A.5 |
+| Actor Adam betas | 0.9, 0.95 | SM Table A.5 |
+| Critic optimizer | Adam | SM Table A.5 |
+| Initial LR, one GPU | 2e-4 for world model, actor and critic | SM Table A.5 |
+| Initial LR, two GPUs | Square root of 2 times 2e-4 for all three optimizers, approximately 2.828427e-4 | SM Table A.5 |
+| LR schedule | Cosine decay to 0.03 times initial LR over 250,000 iterations, then constant | SM Table A.5 |
+| LR floor, one GPU | 6e-6 | Derived from SM |
+| LR floor, two GPUs | Approximately 8.485281e-6 | Derived from SM |
+| World-model gradient clipping | Global norm 1.0 | SM Table A.5 |
+| Actor gradient clipping | Global norm 1.0, then elementwise clipping to [-0.1, 0.1] | SM Table A.5 |
+| Critic gradient clipping | Global norm 1.0 | SM Table A.5 |
+| Discount | 0.99 | SM Table A.5 |
+| Lambda-return parameter | 0.95 | SM Table A.5 |
+| Critic target-network EMA | None | SM Section 3.3 |
+
+PPO ratio clipping, PPO epochs, policy-distribution entropy regularization,
+adaptive-KL learning rates and Muon are not part of this selected actor update.
+Collection action noise is not a learned PPO policy standard deviation.
+
+World-model and critic Adam betas, all Adam epsilons, weight decay,
+initialization, hidden activations and any unreported normalization details are
+not specified by these paper tables. They remain unresolved here, not inherited
+from the current implementation. The paper tabulates one- and two-GPU learning
+rates; extrapolation to other GPU counts is also unresolved.
+
+## Replay, batch sizes and training loop
+
+| Hyperparameter | Selected value | Source |
+| --- | --- | --- |
+| Real simulator environments | 4096 per GPU by default | SM Table A.5, Decision |
+| Replay capacity | 1000 steps per environment, FIFO replacement | SM Sections 3.1 and D.2 |
+| Initial replay fill | 64 vector steps | Decision; not specified in SM |
+| Model-only warm-up | None; 0 iterations | Decision; SM does not document a separate warm-up phase |
+| Model training window | 8 control steps | SM Table A.5 |
+| Model batches per update | 10 batches | SM Table A.5 |
+| Model batch size | 2048 replay windows | SM Table A.5 |
+| Policy updates per world-model update | 1 | SM Table A.5 |
+| Actor batch size | 4096 imagined rollouts per update | SM Table A.5 |
+| Imagination horizon | 32 control steps | SM Table A.5 |
+| Critic fitting | 5 epochs, each over 4 shuffled minibatches | SM Table A.5 |
+| Collection action noise | Independent zero-mean Gaussian, standard deviation 0.1 per action dimension | SM Table A.5 |
+| Update-to-data ratio | 0.4 | SM Table A.5 |
+| Training length | 320,000 iterations | SM Table A.5 |
+| Multi-GPU training | Data parallel, gradients averaged across GPUs | SM Table A.5 |
+
+A vector step advances every active simulator environment once. At the default
+4096 environments per GPU, the initial fill therefore collects 262,144
+transitions per GPU. The 64-step initial fill is not the 1000-step replay
+capacity, an imagination horizon, or a policy history length. After this
+collection-only fill, begin the normal collect/model-fit/actor/critic loop
+immediately. There is no intervening model-only training phase.
+
+The paper explicitly gives environments per GPU, but does not fully resolve
+whether every model/actor batch is global or per GPU. Do not treat 4096 real
+environments and 4096 imagined rollouts as the same setting. Multi-GPU effective
+batch scope and the operational definition of UTD 0.4 must be settled before
+implementation. In particular, alternating two and three collection steps is
+an existing-code interpretation, not a confirmed paper-exact requirement.
+
+## Motion and reset-start sampling
+
+Use SuperMimic's return-based reset sampler. This selects reference motions and
+start points for real simulator episodes; it does not specify replay-window
+sampling for model fitting or replay-state sampling for imagination.
+
+| Setting | Selected contract | Source |
+| --- | --- | --- |
+| Sampling unit | 1-second bins along the motion timelines | SM Appendix D.1, Decision |
+| Difficulty statistic | Running estimate of discounted return from each bin, updated from the training policy's own rollouts | SM Appendix D.1 |
+| Return normalization | Divide by the largest attainable discounted return | SM Appendix D.1 |
+| Current-difficulty distribution | Softmax across bins of negative normalized return multiplied by 25 | SM Appendix D.1 |
+| Uniform component | 50% probability, uniform over bins | SM Appendix D.1 |
+| Current-difficulty component | 40% probability, drawn from the current-difficulty distribution | SM Appendix D.1 |
+| Historical-difficulty component | 10% probability, proportional to each bin's past difficulty-softmax weight | SM Appendix D.1 |
+
+Low return raises sampling priority even without a binary fall. The uniform
+component is uniform over bins, not over motion clips. Longer clips have more
+bins and therefore receive more of that component's probability mass.
+
+Do not replace this with failure-count sampling, per-clip evaluation weights,
+or an additional dataset/clip balancing mixture. The paper does not specify
+the return-estimator update rate, historical-weight decay, initial estimates,
+within-bin start-time distribution, finite-horizon normalization at clip ends
+or timeouts, or distributed statistic aggregation. These remain unresolved;
+the current implementation's choices are not silently adopted.
+
+## Physical domain randomization
+
+Use the selected combination below, rather than inheriting any source's entire
+randomization configuration. Sensor noise and collection action noise remain
+the separate choices specified earlier. These ranges change physical contact
+or robot dynamics; they are not reset-pose perturbations or reference-command
+corruption.
+
+| Parameter | Selected distribution or range | Source |
+| --- | --- | --- |
+| Friction coefficient | Uniform [0.3, 1.2] | SM Table A.3, Decision |
+| Joint calibration / motor-zero offset | Uniform [-0.01, 0.01] rad | SM Table A.3, Decision |
+| Torso/base COM offset, x | Uniform [-0.025, 0.025] m | SM Table A.3, Decision |
+| Torso/base COM offset, y | Uniform [-0.05, 0.05] m | SM Table A.3, Decision |
+| Torso/base COM offset, z | Uniform [-0.05, 0.05] m | SM Table A.3, Decision |
+| Restitution | Fixed physical target 0.5, not a randomized range; calibrate its MuJoCo mapping | Decision selecting BM-code's upper endpoint |
+| Added base mass | Additive offset in [-3, 6] kg; not a total mass or a multiplier | ER Table II, Decision |
+| Motor-strength scale | [0.8, 1.2] | ER Table II, Decision |
+| PD-gain scale | [0.8, 1.2] | ER Table II, Decision |
+| Joint-armature scale | [1.0, 1.05] | ER Table II, Decision |
+| Mid-episode velocity pushes | Disabled throughout Stage 1 training | SM Appendix A, Decision |
+
+Joint calibration and motor-zero offset name the same selected randomizer,
+not two independently sampled offsets. Draw one persistent bias per joint;
+positive bias means sensed position is physical position plus bias. Use it
+once in position sensing and in the PD position error, not again as a separate
+target offset. Rewards, physical-failure checks and physical-state replay use
+true simulator coordinates. Do not bias velocity with a constant position
+offset. Do not import Extreme-RGMT's broader
+friction range, pushes or command perturbations along with its four selected
+additional dynamics ranges.
+
+Draw the selected ranges independently and uniformly at episode reset, keeping
+them fixed throughout that episode. Friction and torso mass/COM use per-env
+draws; calibration, motor strength, PD gain and armature use per-actuator
+draws. Use one common scale for an actuator's Kp and Kd. These application
+rules are explicit choices where the source papers leave details unstated.
+
+Keep nominal action scales fixed. Apply the randomized PD gain to the PD
+calculation, clip its torque to nominal effort limits, then multiply by the
+motor-strength scale. Available effort therefore scales by the same strength
+factor. Strength, gain and action scale must not cancel one another.
+
+Apply added mass and COM offsets to `torso_link`, with COM offsets in its
+local body axes. Scale its nominal central inertia by new mass divided by
+nominal mass, retaining the nominal inertia orientation. Validate positive
+mass and physically valid inertia throughout the selected ranges. These
+rules are our porting choices, not a complete published ER inertia recipe.
+
+Extend SuperMimic's simulator context to describe all selected realized
+physical parameters, including the added dynamics and contact parameters.
+The world model and privileged critic receive this context; the decoder does
+not. Replay must retain the context associated with each physical transition,
+and imagination must use the matching context. Do not introduce hidden
+parameter changes within a modeled trajectory. Adding these randomizers is
+an adaptation beyond SuperMimic's published three-parameter-group recipe.
+
+BeyondMimic's original restitution is a PhysX material coefficient. MJLab's
+MuJoCo contact parameters are not a drop-in coefficient with identical
+semantics. The parameter mapping, contact scope and robot/ground combination
+rule must be specified and checked against measured impact response before
+claiming the fixed target of 0.5 is implemented. Do not silently ignore this
+target or copy 0.5 into an unrelated contact parameter such as `solref`.
+
+## Training-state preservation
+
+Evaluation, recording and other side rollouts must preserve in-progress
+training episodes. Snapshot physics and motion IDs/times, restore them in a
+`finally` block, disable training-sampler side effects during the side rollout,
+and leave episode counters and sampler slots unchanged. Break replay sequences
+across the gap; do not reset training environments or zero episode counters.
+Carry this invariant into the new trainer and demonstrate it with runtime
+validation, not committed unit-test code. Seed nonzero episode progress,
+motion clocks and counters, invoke the side rollout, and record before/after
+state showing preservation. Follow the evidence policy in `AGENTS.md`.
+
+## Data splits and quick-run validation
+
+Use source-motion-disjoint training and validation splits. Segmenting a source
+motion must not place related windows in both splits. Record source IDs,
+retargeting, filtering and retained clips in a versioned manifest; the actual
+corpus and filtering thresholds remain to be selected.
+
+Before a full run, check model prediction error on held-out real transitions
+and multi-step windows, then check that policy updates improve tracking in
+the real simulator rather than only in imagination. Measure FSQ code usage,
+saturation and gradients through the encoder/decoder, alongside actuator
+saturation and failure rates. Verify coordinate transforms and real/imagined
+reward parity on matched states. Exercise timeout, clip-end and physical-failure
+boundaries separately. The evaluation-state preservation regression above is
+mandatory runtime validation; do not implement it as a committed unit test.
+Numeric acceptance gates and the quick-run budget remain open.
+
+## Stage 1 remaining implementation details
+
+- Motion corpus/filter manifest and the unpublished sampler-estimator,
+  historical-weight, within-bin and distributed-statistic details listed above.
+- World-model feature normalization, state-loss scaling, simulator-context
+  encoding and actuator-state requirements.
+- Unpublished optimizer/network details, effective multi-GPU batch scope and
+  the operational UTD accounting noted above.
+- MuJoCo contact mapping and measured impact response for restitution 0.5.
+- Any additional broad action clipping, actuator/deployment parity and hardware
+  validation of the provisional neck parameters.
+- Checkpoint/resume/export contracts, numeric validation gates and quick-run
+  budget.
+
+Do not resolve these gaps by copying the existing tracker wholesale. Record
+implementation choices separately from paper values.
+
+## Stage 1.5 acquisition and consolidation
+
+Use Extreme-RGMT Stage II's acquisition/consolidation organization, adapted to
+the SuperMimic model-based update selected above. This is not a reproduction
+of its PPO algorithm. Keep the Stage 1 robot, observation/history, FSQ,
+reward, physical-failure and randomization contracts unless a later explicit
+decision changes them. Stage 1.5 does not train a generative prior.
+
+### Stratification
+
+Freeze the Stage 1 tracker for stratification. Partition source motions longer
+than 10 seconds into 10-second clips and retain shorter motions as individual
+clips, following ER Section IV-C. Handling of a trailing partial clip remains
+to be specified; do not silently drop motion data. Preserve source-motion
+split membership when segmenting.
+
+Evaluate each clip with five randomized rollouts from its start, using the
+selected Stage 1 reset perturbations, physical randomization and sensor noise.
+Use deterministic policy outputs without collection action noise. A success
+completes the clip without either selected SuperMimic physical failure. At
+least four successes out of five assigns the clip to the mastered set; all
+others enter the challenging set. These disjoint sets cover the evaluated
+clips. Our failure criteria differ from ER's reported evaluation rule and are
+an explicit adaptation. Completion at the 10-second clip endpoint is success,
+not failure due to the coincident training timeout.
+
+Record per-clip seeds, outcomes and the frozen checkpoint in a stratification
+manifest. Evaluate without changing in-progress training episodes, counters,
+motion clocks or sampler statistics, following the preservation contract
+above. This initial partition is fixed for the first Stage 1.5 experiment;
+periodic re-stratification is not part of the accepted baseline.
+
+### Training roles and losses
+
+| Component | Selected Stage 1.5 contract | Provenance |
+| --- | --- | --- |
+| Real environment allocation | 80% acquisition on challenging clips, 20% consolidation on mastered clips; integer rounding remains to be specified | ER allocation |
+| Acquisition reset sampling | Stage 1 SuperMimic return-based sampler restricted and renormalized to challenging bins | Adaptation replacing ER's failure-bin sampler |
+| Consolidation reset sampling | Uniform over mastered clips | ER uniform mastered-set sampling, explicit clip-level interpretation |
+| Trainable tracker | Initialize from Stage 1; continue training the complete encoder, FSQ path and decoder | ER initialization with our representation |
+| Consolidation reference | Separate frozen copy of the complete Stage 1 encoder/FSQ/decoder | ER frozen reference |
+| Acquisition actor loss | SuperMimic negative imagined return, seeded only from challenging-motion experience | Adaptation replacing PPO |
+| Consolidation actor loss | Squared action difference on real mastered-state histories against the frozen reference | ER action matching, adapted to our actor inputs |
+| World-model fitting | Continue fitting on real transitions from both acquisition and consolidation roles | Model-based adaptation |
+| Critic fitting | Initially fit imagined return targets from acquisition rollouts | Model-based adaptation |
+
+Minimize \(L_{\mathrm{actor}} = L_{\mathrm{acq}} +
+\lambda_{\mathrm{con}} L_{\mathrm{con}}\). Consolidation is the batch mean
+of the squared Euclidean difference between current and frozen normalized
+action vectors. Compare both policies on identical sampled noisy histories
+and reference windows, including the same previous-action entries, with no
+exploration noise added to either compared output. The reference computes
+its own latent using its frozen encoder. Do not force the trainable encoder
+to retain the same codes or add latent KL/code-matching losses.
+
+Acquisition samples contribute the imagined-return actor loss; consolidation
+samples contribute action matching, not an additional acquisition actor loss.
+Retain motion/clip/role labels, sensor history, executed actions and realized
+physical context in replay. The world model learns from both roles, rather
+than discarding mastered-motion transitions. Carry the Stage 1 model and
+critic into refinement; learning-rate, optimizer-state and replay-transition
+policies at the stage boundary remain to be specified.
+
+### Consolidation strength and STAR
+
+Start with a fixed consolidation coefficient and calibrate it against the
+BPTT objective's loss and gradient scales. No numeric coefficient is selected
+yet. ER's PPO coefficient 0.3 is not automatically portable to this loss.
+Do not enable its adaptive PACE coefficient in the initial baseline: with
+fixed-step collection and immediate resets, the realized acquisition sample
+ratio may remain near 80% regardless of progress, making the published
+controller saturate rather than measure improvement.
+
+Validate acquisition plus consolidation before testing STAR as a separate
+experiment. The proposed STAR adaptation selects imagination starting states
+from real acquisition trajectory fragments. It does not resample real
+transitions directly into a PPO actor objective, and PPO-specific separate
+advantage normalization is not part of the BPTT update. ER's top-5% fragment
+selection and 25% resampling fraction are starting points for that experiment,
+not enabled baseline settings. Fragment scoring, freshness and seed weighting
+need a separate decision before STAR is implemented.
+
+### Stage 1.5 validation and remaining decisions
+
+Compare the frozen Stage 1 tracker with the refined tracker on both mastered
+and challenging sets, using matched evaluation seeds. Report challenging-skill
+completion gains and mastered-skill retention separately, alongside real
+tracking rewards and model error. Apply the training-state preservation test
+as a runtime validation scenario for stratification and all later evaluations,
+without committing test code. Numeric acceptance gates remain open.
+
+Still to specify: partial-clip handling; empty mastered/challenging-set
+handling; environment rounding and optimization batch allocation; numeric
+consolidation weight; stage-specific learning rates, budget, replay and
+optimizer-state transition; and any later adaptive PACE or STAR experiment.
+
+## Stage 2 prior: accepted decisions
+
+### Representation and source precedence
+
+Freeze the final accepted Stage 1.5 tracker encoder and decoder for prior
+training. Train only the observation encoder and causal token transformer.
+Use Robo-GPC's 16 FSQ scalars with 7 levels, packed into groups of 4, giving
+4 categorical tokens per control step and a vocabulary of 2401 per token.
+Retain the selected integer-code export and decoder division by 3. Do not
+substitute original GPC's 40 scalars, 9 levels, groups of 5, 6 layers or 4 heads.
+
+### Width comparison
+
+Evaluate both transformer-width options below before selecting the prior's
+capacity. Neither option is the selected production width yet.
+
+| Candidate | Model width | Feed-forward width | Dimensions per head with 8 heads |
+| --- | --- | --- | --- |
+| Smaller prior | 512 | 2048 | 64 |
+| Original-GPC widths | 1024 | 4096 | 128 |
+
+Compare the widths under the same Robo-GPC-style 3-layer, 8-head setup, with
+matched inputs, training data, update budget and evaluation seeds. Compare
+held-out token prediction, generated-motion quality and recovery, and measured
+inference latency on the intended deployment hardware. Do not select capacity
+on training loss alone.
+
+The 1024/4096 pair comes from original GPC Table 10; 512/2048 is our smaller
+candidate, not a published Robo-GPC setting. Both use a conventional 4x
+feed-forward expansion. Robo-GPC Appendix A.3 specifies 3 layers and 8 heads
+but does not specify model or feed-forward width.
+
+### Prior observations
+
+Condition the prior on one current proprioceptive observation frame, not the
+decoder's ten-frame sensor history. Use the selected 87-scalar per-frame
+observation channels and order: 27 joint-position offsets, 27 joint velocities,
+3 gyro values, 3 projected-gravity values and 27 previous-action values.
+Previous action remains part of that single frame; do not add a separate
+sequence of past FSQ outputs. Encode the frame into the transformer's
+observation context using GPC-code's normalized-input MLP structure: linear
+to model width, GELU, then linear to model width. Its hidden and output widths
+are both 1024 for the larger candidate and 512 for the smaller candidate,
+preserving the source experiment's tie to model width.
+
+This is our explicit single-frame decision following Robo-GPC's current-
+observation conditioning, not a claim that the paper specifies our Dollhouse
+87-dimensional layout. Keep the frozen action decoder's ten-frame history
+unchanged. At each control step, generate the grouped codes autoregressively
+conditioned on this observation and earlier grouped codes within that same
+step, as in Robo-GPC Equation 2. Do not carry prior-step code tokens as an
+additional transformer context.
+
+### Generation sampling
+
+Generate grouped codes autoregressively within each control step using nucleus
+sampling with top-p = 0.9 and sampling temperature = 1.0. Apply temperature to
+the categorical logits before computing the nucleus, renormalize the retained
+probability mass, and draw a discrete token. Do not use greedy decoding or
+untruncated categorical sampling as an equivalent substitute.
+
+This selects the base-generation method described in Robo-GPC Sections 3.1
+and 3.3. The numeric settings follow original GPC and the explicit decision
+here; Robo-GPC does not publish those numbers. Its Section 3.4 Gumbel-Max
+replacement is not the selected sampler. Do not substitute Gumbel-Softmax.
+
+### Code-derived architecture and optimization
+
+Adopt the following GPC-code values where Robo-GPC leaves details unspecified.
+The experiment's explicit overrides win over generic class defaults. In
+particular, label smoothing is 0.01, not the generic prior class's 0.001.
+
+| Setting | Accepted Stage 2 value | Source or qualification |
+| --- | --- | --- |
+| Transformer depth / attention heads | 3 / 8 | RG Appendix A.3; overrides GPC-code |
+| Activation | GELU | GPC-code |
+| Positional encoding | Learned | GPC-code |
+| Transformer normalization | Post-LayerNorm, matching the source PyTorch TransformerEncoderLayer | GPC-code |
+| Transformer dropout | 0.1 during training; disabled for evaluation/generation | GPC-code |
+| Observation normalization | Running mean/variance with statistics EMA decay 0.999; clamp normalized values to [-5, 5] | GPC-code; not weight EMA |
+| Optimizer | AdamW | GPC-code |
+| Learning rate | 1e-4 | GPC-code |
+| Adam betas | 0.9, 0.999 | Inherited GPC-code optimizer defaults |
+| Adam epsilon | 1e-8 | Inherited GPC-code optimizer default |
+| Weight decay | 0.01 | GPC-code |
+| Learning-rate schedule | Constant; no scheduler and no LR warm-up | Inspected GPC-code prior path |
+| Training loss | Teacher-forced categorical cross-entropy, mean over examples and grouped-token positions | GPC-code |
+| Label smoothing | 0.01 | GPC-code experiment override |
+| Gradient clipping | Global norm 100 | GPC-code |
+| Model-weight EMA | Disabled | Follow inspected GPC-code path, not original paper's reported 0.9 |
+
+Observation-statistics EMA 0.999 must not be implemented as model-weight EMA.
+Normalize the selected single-frame sensor input, not original GPC's SOMA
+max-coordinate observation. Keep normalization state fixed during inference.
+Preserve gradients through the observation encoder; no gradients enter the
+frozen teacher or action decoder. No PPO critic, reward optimization, adaptive
+KL scheduler or model-based imagination is part of this prior-training loss.
+
+### Collection, minibatches and training limits
+
+| Setting | Accepted Stage 2 value | Source or qualification |
+| --- | --- | --- |
+| Parallel simulator environments | 1024 per GPU by default | Adopt packaged GPC-code example; source recipe itself takes a CLI argument |
+| Optimizer minibatch size | 1024 examples per GPU | Adopt packaged GPC-code example; source recipe itself takes a CLI argument |
+| Collection horizon | 64 vector steps per iteration | GPC-code |
+| Passes over each collected rollout | 1 shuffled pass | GPC-code, num_mini_epochs = 1 |
+| Collection policy | Frozen final Stage 1.5 expert tracker | GPC-code expert-rollout method applied to our teacher |
+| Collection action noise | Independent zero-mean Gaussian, standard deviation 0.0001 per normalized action dimension | GPC-code; replaces Stage 1's 0.1 only for Stage 2 collection |
+| Data storage | Fresh rollout buffer per iteration; no persistent replay | GPC-code |
+| Evaluation interval | Every 200 rollout-and-optimization iterations | GPC-code |
+| Latest checkpoint interval | Every 10 rollout-and-optimization iterations; also export inference checkpoint | GPC-code |
+| Numbered checkpoint interval | Every 1000 rollout-and-optimization iterations | Inherited GPC-code default |
+| Launcher maximum steps | 10000000000000 aggregate environment transitions | GPC-code CLI ceiling, not a selected full-training duration |
+
+Collect observation/code pairs in the real simulator, not from the Stage 1
+learned world model. The frozen encoder labels the reference window at the
+same state/time as the prior observation, and its frozen decoder drives the
+robot with those codes plus the selected tiny collection action noise. Retain
+our Stage 1 sensor noise, physical randomization and task contracts; do not
+replace them with SOMA's clean max-coordinate observations or task settings.
+Retain episode progress between collection chunks and preserve state during
+evaluation under the repository-wide invariant above.
+
+At 1024 environments per GPU, a 64-step collection produces 65536 state/code
+examples per GPU and one pass gives 64 minibatch updates. These are full
+single-step training examples, not 64-frame transformer contexts. Distributed
+training averages gradients across ranks; minibatch size is per rank and the
+learning rate stays 1e-4 rather than inheriting Stage 1's GPU scaling rule.
+Stage 1's default of 4096 real environments per GPU remains unchanged.
+
+The source launcher describes its 10-trillion-transition default as "loads of
+steps". Retain it only as an explicit launcher ceiling, not evidence of a paper
+budget or an instruction to run that long. Specify finite quick-validation
+and full-training budgets before launching runs. No separate model-only or
+prior-only warm-up phase is added; the normal first 64-step collection precedes
+the first supervised optimization pass.
+
+### Remaining Stage 2 decisions
+
+- Actual motion corpus, filtering, splits and dataset coverage for expert
+  collection, consistent with the earlier data-manifest contract.
+- Finite quick-run and full-training budgets, numeric acceptance gates and
+  selection of the winning width after the matched comparison.
+- MJLab implementation and export/resume contracts, including frozen teacher,
+  decoder history and observation-normalizer state.
+
+Do not infer a missing historical paper setting from a regenerated example.
+Future source updates must not silently change this pinned recipe.
