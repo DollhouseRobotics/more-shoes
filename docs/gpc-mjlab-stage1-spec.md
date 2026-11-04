@@ -695,6 +695,12 @@ unless public sharing is separately authorized, and never commit credentials.
 Do not resolve these gaps by copying the existing tracker wholesale. Record
 implementation choices separately from paper values.
 
+The Stage 1 implementation's resolution of these details (dataset revision,
+split and manifest, sampler estimator, normalization, losses, UTD accounting,
+restitution mapping, action clipping, checkpoint/export contracts, validation
+gates and budget) is recorded as engineering choices, not paper values, in
+[stage1-implementation.md](stage1-implementation.md).
+
 ## Stage 1.5 acquisition and consolidation
 
 Use Extreme-RGMT Stage II's acquisition/consolidation organization, adapted to

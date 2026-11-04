@@ -14,9 +14,26 @@ The implementation reference is
 historical filename, it covers Stage 1, Stage 1.5 and Stage 2, with sources,
 accepted decisions and unresolved details recorded separately.
 
-This repository currently contains the specification and contributor guidance
-only. Training code, robot assets and datasets have not been added, and no
-validation or full-training run has been performed for this implementation.
+Stage 1 tracker training is implemented in `src/gpc_mjlab`. Implementation
+choices that the specification leaves open, and the validation evidence, are
+recorded in [docs/stage1-implementation.md](docs/stage1-implementation.md).
+Stage 1.5 and Stage 2 are not implemented yet.
+
+## Stage 1 quick start
+
+```bash
+uv sync --extra cu130        # or --extra cpu
+export HF_TOKEN=... MINIVERSE_API_TOKEN=...
+uv run gpc-prepare-motions --source data/bones-seed-50h --output data/motions
+uv run gpc-train-stage1 --motions data/motions --run-dir runs/<job> --iterations <N>
+uv run gpc-evaluate-stage1 --motions data/motions --run-dir runs/<job> \
+  --report runs/<job>/preservation_report.json
+```
+
+Re-running `gpc-train-stage1` with the same `--run-dir` resumes the native
+state and the same private Miniverse run. Every policy checkpoint is exported,
+checked for parity and published as a Miniverse checkpoint with a motion
+switcher over held-out example references.
 
 ## Training stages
 

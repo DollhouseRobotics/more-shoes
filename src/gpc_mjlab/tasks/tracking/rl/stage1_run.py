@@ -1,0 +1,369 @@
+"""Stage 1 run lifecycle: provenance, Miniverse run, loop, checkpoints, resume.
+
+A run directory is the durable identity of one training job. It holds the
+Miniverse run binding (``miniverse.json``), the SDK metric spool, local
+metrics, evaluation and preservation records, native policy checkpoints, the
+resumable state (``resume.pt``, overwritten atomically) and the checkpoint
+publication ledger. Restarting with the same directory resumes the same
+Miniverse run and spool; it never creates a second run.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.metadata as md
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from dataclasses import fields
+from pathlib import Path
+
+import torch
+
+from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
+from gpc_mjlab.tasks.tracking.rl import export as E
+from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer
+from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
+from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry, client
+
+ORGANIZATION_ID = "org_c31f7a5821b2428f9c242705f8962699"  # Dollhouse Robotics
+REPO_ROOT = Path(__file__).resolve().parents[5]
+
+
+def _git(*args: str) -> str:
+  try:
+    return subprocess.check_output(["git", *args], cwd=REPO_ROOT, text=True).strip()
+  except Exception:
+    return "unknown"
+
+
+def provenance(cfg: Stage1Cfg, motions: Path, device: str, examples: list[str]) -> dict:
+  manifest = json.loads((motions / "manifest.json").read_text())
+  hw: dict = {"host": platform.node(), "python": sys.version.split()[0], "device": device}
+  if device.startswith("cuda"):
+    p = torch.cuda.get_device_properties(device)
+    hw |= {
+      "gpu": p.name,
+      "gpu_memory_gb": round(p.total_memory / 2**30, 1),
+      "cuda": torch.version.cuda,
+    }
+  lock = REPO_ROOT / "uv.lock"
+  return {
+    "stage": "1",
+    "cfg": cfg.to_dict(),
+    "seeds": {"train": cfg.seed, "eval": cfg.eval_seed},
+    "code": {
+      "git_commit": _git("rev-parse", "HEAD"),
+      "git_dirty": bool(_git("status", "--porcelain", "--", "src", "pyproject.toml", "uv.lock")),
+      "uv_lock_sha256": E.sha256(lock) if lock.exists() else None,
+    },
+    "dependencies": {
+      p: md.version(p)
+      for p in (
+        "mjlab",
+        "mujoco",
+        "mujoco-warp",
+        "torch",
+        "miniverse-sdk",
+        "dollhouse-robots",
+        "onnx",
+        "onnxruntime",
+      )
+      if _has(p)
+    },
+    "dataset": {
+      k: manifest.get(k)
+      for k in (
+        "dataset",
+        "revision",
+        "sourceChecksums",
+        "sourceRate",
+        "policyRate",
+        "splitRule",
+        "clips",
+        "hours",
+        "sourceGroups",
+        "excludedClips",
+        "qposSha256",
+        "qvelSha256",
+        "clipsSha256",
+      )
+    }
+    | {"prepared_manifest_sha256": E.sha256(motions / "manifest.json")},
+    "robot": {
+      "id": G1.ROBOT_ID,
+      "robots_revision": G1.ROBOTS_REVISION,
+      "mjcf_sha256": G1.MJCF_SHA256,
+    },
+    "hardware": hw,
+    "examples": examples,
+  }
+
+
+def _has(package: str) -> bool:
+  try:
+    md.version(package)
+    return True
+  except md.PackageNotFoundError:
+    return False
+
+
+def upload_bundle(archive: Path, key: str) -> dict:
+  out = subprocess.run(
+    [
+      sys.executable,
+      "-m",
+      "miniverse_sdk",
+      "--json",
+      "bundle",
+      "upload",
+      str(archive),
+      "--idempotency-key",
+      key,
+    ],
+    capture_output=True,
+    text=True,
+    check=False,
+  )
+  if out.returncode:
+    raise RuntimeError(f"bundle upload failed ({out.returncode}): {out.stdout}\n{out.stderr}")
+  return json.loads(out.stdout)
+
+
+class Stage1Run:
+  def __init__(self, cfg: Stage1Cfg, motions: Path, run_dir: Path, device: str, name: str):
+    self.cfg, self.motions, self.run_dir, self.device = cfg, Path(motions), Path(run_dir), device
+    self.run_dir.mkdir(parents=True, exist_ok=True)
+    self.job_id = name
+    self.trainer = Stage1Trainer(cfg, self.motions, device)
+    self.examples_names = list(cfg.example_clips) or E.select_examples(self.motions)
+    self.examples = MotionLibrary(self.motions, "cpu", clip_names=self.examples_names)
+    self.binding_path = self.run_dir / "miniverse.json"
+    self.binding = self._bind_miniverse()
+    self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
+    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+
+  # --- Miniverse binding --------------------------------------------------
+  def _graph(self) -> E.InferenceGraph:
+    t = self.trainer
+    return E.InferenceGraph(t.tracker, t.kin_torso, self.examples, self.cfg.action_clip)
+
+  def _bind_miniverse(self) -> dict:
+    if self.binding_path.exists():
+      return json.loads(self.binding_path.read_text())
+    prov = provenance(self.cfg, self.motions, self.device, self.examples_names)
+    bundle_id = f"gpc-mjlab-stage1-{self.job_id}"
+    info = E.build_bundle(
+      self.run_dir / "bundle" / "source",
+      self._graph(),
+      self.examples,
+      bundle_id,
+      "GPC Stage 1 motion tracker",
+      {"iteration": 0, "job": self.job_id},
+      {
+        "stage": "gpc-mjlab Stage 1 tracker",
+        "job": self.job_id,
+        "references": self.examples_names,
+        "code": prov["code"],
+        "dataset_revision": prov["dataset"].get("revision"),
+        "robot": prov["robot"],
+        "visibility": "private",
+      },
+    )
+    uploaded = upload_bundle(Path(info["archive"]), f"{bundle_id}:{info['archive_sha256']}")
+    revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
+    if uploaded.get("state") != "ready" or not revision:
+      raise RuntimeError(f"source bundle not ready: {uploaded}")
+    run = (
+      client()
+      .training(spool_dir=self.run_dir / "miniverse-spool")
+      .create(
+        f"gpc-mjlab stage1 {self.job_id}",
+        bundle_id,
+        revision,
+        organization_id=ORGANIZATION_ID,
+        project="gpc-mjlab",
+        config=prov,
+        tags=["stage1", "tracker", "validation"],
+        idempotency_key=f"gpc-mjlab:stage1:{self.job_id}",
+      )
+    )
+    binding = {
+      "run_id": run.id,
+      "bundle_id": bundle_id,
+      "source_revision": revision,
+      "source_bundle": info,
+      "upload": uploaded,
+      "provenance": prov,
+      "created": time.time(),
+    }
+    self.binding_path.write_text(json.dumps(binding, indent=2))
+    return binding
+
+  # --- checkpoints ------------------------------------------------------------
+  def save_resumable(self) -> None:
+    path = self.run_dir / "resume.pt"
+    tmp = path.with_suffix(".tmp")
+    torch.save(self.trainer.resumable_state(), tmp)
+    tmp.replace(path)
+
+  def policy_checkpoint(self) -> dict:
+    t, it = self.trainer, self.trainer.iteration
+    native = self.run_dir / "checkpoints" / f"policy_{it:07d}.pt"
+    native.parent.mkdir(exist_ok=True)
+    torch.save(t.policy_state(), native)
+    graph = self._graph()
+    out = self.run_dir / "exports" / f"iter_{it:07d}"
+    info = E.build_bundle(
+      out,
+      graph,
+      self.examples,
+      self.binding["bundle_id"],
+      "GPC Stage 1 motion tracker",
+      {"iteration": it, "job": self.job_id, "native_sha256": E.sha256(native)},
+      {"iteration": it},
+      embodiment_from=self.run_dir / "bundle" / "source" / "embodiment",
+    )
+    samples = []
+    gen = torch.Generator().manual_seed(it)
+    for i in range(32):
+      m = i % self.examples.num_clips
+      f = int(torch.randint(0, int(self.examples.lengths[m]), (1,), generator=gen))
+      s = self.examples.state(torch.tensor([m]), torch.tensor([f])).float()
+      s = s + 0.02 * torch.randn(s.shape, generator=gen)
+      samples.append(
+        (
+          s,
+          torch.randn(1, E.PAST_DIM, generator=gen),
+          torch.randn(1, 27, generator=gen),
+          torch.tensor([[float(i % 4 == 0)]]),
+          torch.tensor([m]),
+          torch.tensor([f]),
+        )
+      )
+    parity = E.parity(graph, Path(info["onnx"]), samples)
+    loop = E.closed_loop_check(out, self.examples, t.tracker, t.kin, t.kin_torso)
+    record = {
+      "step": it,
+      "label": f"iter-{it}",
+      "onnx": info["onnx"],
+      "onnx_sha256": info["onnx_sha256"],
+      "native": str(native),
+      "native_sha256": E.sha256(native),
+      "parity": parity,
+      "closed_loop": loop,
+    }
+    (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))
+    self.publisher.submit(record)
+    return parity | {
+      "export/closed_loop_success_rate": loop["success_rate"],
+      "export/closed_loop_max_action_diff": loop["max_abs_action_diff"],
+    }
+
+  # --- loop ---------------------------------------------------------------------
+  def log(self, metrics: dict, step: int) -> None:
+    metrics = (
+      metrics
+      | self.publisher.summary()
+      | {
+        "telemetry/flushes": float(self.telemetry.flushes),
+        "telemetry/flush_failures": float(self.telemetry.flush_failures),
+      }
+    )
+    self.telemetry.log(metrics, step)
+
+  def evaluate(self) -> None:
+    t = self.trainer
+    metrics, before, after = t.evaluate()
+    with (self.run_dir / "preservation.jsonl").open("a") as f:
+      f.write(
+        json.dumps(
+          {"iteration": t.iteration, "before": before, "after": after, "preserved": before == after}
+        )
+        + "\n"
+      )
+    self.log(metrics, t.iteration)
+    print(
+      f"[eval] it={t.iteration} "
+      + " ".join(
+        f"{k}={v:.4g}"
+        for k, v in sorted(metrics.items())
+        if k.startswith(
+          (
+            "eval_val/succ",
+            "eval_val/norm",
+            "eval_train/succ",
+            "eval/",
+            "model_heldout/body_pos_err_m_8",
+          )
+        )
+      ),
+      flush=True,
+    )
+
+  def run(self, iterations: int) -> None:
+    cfg, t = self.cfg, self.trainer
+    resume = self.run_dir / "resume.pt"
+    if resume.exists():
+      t.load_resumable(torch.load(resume, map_location=self.device, weights_only=False))
+      print(f"[resume] iteration {t.iteration}, replay {t.replay.count}", flush=True)
+    else:
+      t0 = time.time()
+      t.initial_fill()
+      self.log(t.pop_stats() | {"time/initial_fill_s": time.time() - t0}, 0)
+      self.evaluate()
+    stop = min(iterations, cfg.max_iterations)
+    while t.iteration < stop:
+      t.train_iteration()
+      it = t.iteration
+      if it % cfg.log_interval == 0:
+        stats = t.pop_stats()
+        self.log(stats, it)
+        print(
+          f"[train] it={it} "
+          + " ".join(
+            f"{k}={stats[k]:.4g}"
+            for k in (
+              "real/reward",
+              "episodes/length_s",
+              "model/loss",
+              "actor/imagined_return",
+              "critic/loss",
+              "time/iteration_s",
+            )
+            if k in stats
+          ),
+          flush=True,
+        )
+      if it % cfg.eval_interval == 0 or it == stop:
+        self.evaluate()
+      if it % cfg.checkpoint_interval == 0 or it == stop:
+        self.log(self.policy_checkpoint(), it)
+      if it % cfg.resume_interval == 0 or it == stop:
+        self.save_resumable()
+    self.publisher.wait(3600)
+    self.log(self.publisher.summary(), t.iteration)
+    self.telemetry.close()
+
+
+def parse_overrides(pairs: list[str]) -> dict:
+  types = {f.name: f.type for f in fields(Stage1Cfg)}
+  out = {}
+  for pair in pairs:
+    key, value = pair.split("=", 1)
+    if key not in types:
+      raise KeyError(f"unknown Stage1Cfg field {key}")
+    out[key] = tuple(value.split(",")) if key == "example_clips" else json.loads(value)
+  return out
+
+
+def hash_config(cfg: Stage1Cfg) -> str:
+  return hashlib.sha256(json.dumps(cfg.to_dict(), sort_keys=True).encode()).hexdigest()[:12]
+
+
+def env_device() -> str:
+  return os.environ.get("GPC_DEVICE", "cuda:0" if torch.cuda.is_available() else "cpu")
