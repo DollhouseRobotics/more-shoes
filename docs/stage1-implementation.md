@@ -411,3 +411,18 @@ These checks ran on CPU in the orb. They validate mechanics, not learning qualit
 | Source layout | For all five requested datasets, MuJoCo FK of tree-order `dps` with pelvis `gts`/`grs` reproduces the stored body positions within 1.1e-6 m (40 clips × 5 frames each) |
 | Training smoke | getups+crawl union, 16 envs, 4 iterations. Miniverse run `trn_86131fcbc9184358b437268f5a1fbaee` (completed); checkpoint 4 ready (`brv_2d5c5f65…`), parity 6e-8. Training state preserved at evaluations 0, 2 and 4, each logging `eval_*/target_rate_*`. Checkpoint 4 logged `standing_clean/*` and `standing_noisy/*`; the untrained policy falls at 0.94 s on both poses |
 | Standing CLI | `gpc-evaluate-stage1 --standing --checkpoint .../policy_0000004.pt` reproduces the checkpoint's standing metrics exactly |
+
+## Full Stage 1 run on the five-dataset union (launched 2026-11-05)
+
+This is a full training run, not a validation run, and is still in progress.
+
+| Item | Value |
+| --- | --- |
+| Host | Vast.ai instance 59197940, offer 56987333 (Washington, US): one RTX 5090 (32 GB), 20 vCPU, 62 GB RAM, 200 GB disk, $0.749/h including storage. GPU time is unrestricted per Carlos |
+| Code | 4254803 (clean), `uv.lock` sha256 `7a4edee4…` |
+| Command | `gpc-prepare-motions --source /root/data/src --output /root/data/motions --datasets bones-15h-basic bones-advanced bones-floor g1-getups g1-crawl`, then `gpc-train-stage1 --motions /root/data/motions --run-dir runs/stage1-full-union --iterations 320000` |
+| Config | `Stage1Cfg` defaults (4096 envs, 64-step fill, seed 1, eval seed 12345, checkpoints every 1000 iterations); 320,000 iterations, the spec's full length |
+| Corpus | 24,871 clips, 56.6 h (23,619 train / 1,252 validation clips; 17,467 / 907 source groups, disjoint). Hours (train/val): 15h basic 14.74/0.94, advanced 23.90/1.08, floor 14.75/0.90, getups 0.16/0.01, crawl 0.075/0.011. Prepared qpos sha256 `2b709396…`, qvel `637c6175…`, clips `370ce18e…` |
+| Miniverse | Run [trn_8ef3895d2adb425e908d1dfd545a8f54](https://miniverse.bot/training/trn_8ef3895d2adb425e908d1dfd545a8f54) (private, organization-owned). Source bundle `gpc-mjlab-stage1-stage1-full-union@brv_4306c4626fdd440a840595d395a89aeb`, with 16 switcher references (no crawl clip fits the 4–12 s limit) |
+| Standing poses | `salute_002__A039_M`, `don_t_know_2_001__A042_M`, `exercise_1_003__A042_M`, `don_t_know_2_001__A042`, `show_bicep_002__A042_M` |
+| Launch notes | The first two launches failed before training. First, the 26-reference switcher exceeded the 64 KiB controller limit, fixed by 4254803. Second, a Miniverse deployment at about 03:00 UTC broke bundle preprocessing; the Miniverse thread fixed it and cleared the cached failure. Since that deployment, a new checkpoint ONNX can take up to 15 minutes to reach ready (TensorRT build budget) |
