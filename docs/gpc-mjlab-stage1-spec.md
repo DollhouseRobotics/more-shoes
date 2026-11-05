@@ -626,6 +626,22 @@ verify the manifest, checksums, retarget joint mapping, rate and usable duration
 Do not substitute a smaller corpus or add advanced/floor/get-up datasets without
 recording an explicit change of scope.
 
+Recorded change of scope, 2026-11-05: the first full Stage 1 training run uses
+the union of five private datasets, as Carlos requested, instead of the
+50-hour corpus. `gpc-prepare-motions --datasets` pins them:
+- `dollhouse-g1-bones-15hrs-basic` at `fe408321`
+- `dollhouse-g1-bones-advanced` at `831bfecf`
+- `dollhouse-g1-bones-floor` at `7f05f58f`
+- `dollhouse-g1-getups` at `0079f8ca`
+- `dollhouse-g1-crawl` at `f13d344d`
+
+The 15-hour basic set is a byte-identical subset of the 50-hour corpus. The
+advanced set excludes the 50-hour and floor clips, and floor excludes the four
+clips it shared with the basic set. Clip names must be unique across the
+union. The source-group hash split applies to all five datasets, so a take and
+its mirror never span both splits. All five store the same packed 30 Hz,
+27-joint, tree-order layout as the 50-hour corpus.
+
 Use source-motion-disjoint training and validation splits. Segmenting a source
 motion must not place related windows in both splits. Record source IDs,
 retargeting, filtering and retained clips in a versioned manifest. The dataset
@@ -658,7 +674,7 @@ code/dependency revisions, dataset manifest and robot asset identity on the run.
 
 | Stage | Required metric coverage | Checkpoint Miniverse |
 | --- | --- | --- |
-| Stage 1 | Real tracking errors/returns, failure and episode-length statistics, held-out one-step/multi-step model error, actor/critic/model losses, FSQ usage/saturation, actuator saturation and throughput | Exact tracker encoder/FSQ/decoder inference path, selected robot and a working switcher over several named example references |
+| Stage 1 | Real tracking errors/returns, failure and episode-length statistics, held-out one-step/multi-step model error, actor/critic/model losses, FSQ usage/saturation, actuator saturation, joint-target jitter and standing-in-place drift, and throughput | Exact tracker encoder/FSQ/decoder inference path, selected robot and a working switcher over several named example references |
 | Stage 1.5 | Stage 1 diagnostics plus challenging-skill acquisition, mastered-skill retention, role sample counts and consolidation loss | Exact refined tracker with selectable mastered and challenging references |
 | Stage 2 | Training/held-out token loss, code statistics, closed-loop tracking/generation/failure metrics and throughput | Exact prior with frozen decoder and required sensor history, plus controls for its implemented conditioning |
 | Future joystick-conditioned training | Task returns, command-following errors, failures and throughput, alongside relevant optimizer metrics | Exact policy with working joystick controls |
@@ -678,6 +694,18 @@ identities, step, Miniverse checkpoint ID and derived revision URL. Use stable
 idempotency keys, the SDK's durable spool and retries. Make failed metric or
 checkpoint uploads visible, retain them for retry and do not declare successful
 publication until Miniverse confirms a ready checkpoint revision.
+
+Joint-target jitter is measured on physical position targets in rad/s, not on
+normalized actions. Report the total target rate and the rate after a 5 Hz
+second-order Butterworth high-pass, which isolates rapid command oscillation
+from intended motion. Also report the fast-power fraction and the worst joint.
+Measure them in the deterministic evaluation rollouts with sensor noise and
+without exploration noise, excluding 0.5 s after each reset. At every policy
+checkpoint, also hold five quiet upright validation poses for 10 s in native
+MuJoCo, clean and with sensor noise. Report falls, pelvis and foot drift,
+joint error and the same target rates. These are diagnostics, not rewards or
+acceptance thresholds. The Miniverse controller reports the same total and
+fast target rates live.
 
 Validate native/export inference parity, then exercise the exact published
 checkpoint in Miniverse, including its task controls and representative

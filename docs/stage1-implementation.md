@@ -96,6 +96,18 @@ limit warnings are expected at these budgets; constraint overflow is logged
   +1..+10 frames, expressed relative to the actual torso in robot-yaw axes;
   orientation as the first two rotation-matrix columns. Yaw extraction uses
   the projected body x axis (no `atan2`), so the same function exports to ONNX.
+- Jitter and standing diagnostics (`mdp/jitter.py`, `rl/standing.py`):
+  - `eval_{val,train}/target_rate_*` come from the evaluation rollouts' executed
+    actions times `action_scale`, so the rollout itself is unchanged.
+  - The `standing_{clean,noisy}/*` check runs at every policy checkpoint on the
+    exported embodiment. Its poses are fixed per run in `standing_poses.json`.
+    Its noise comes from a local generator, so the training RNG is untouched.
+  - `gpc-evaluate-stage1 --standing --checkpoint FILE` runs the same check on
+    CPU for any saved tracker.
+  - The bundle controller adds `target_rate_rms_rad_s` and
+    `target_rate_fast_rms_rad_s` to its step metrics. It uses the same filter
+    coefficients, injected as `HIGHPASS`.
+  - `..._fast_max_joint_index` indexes `G1.ACTION_JOINT_NAMES`.
 - Actor observation (90 scalars): sensed joint position (true + calibration
   bias) minus default pose, joint velocity, pelvis-frame base linear
   velocity, pelvis gyro, projected gravity, previous executed normalized
@@ -385,3 +397,17 @@ gpc-train-stage1 --motions MOTIONS --run-dir runs/stage1-obs90-smoke --iteration
 
 Whether base velocity reduces standing drift is still unverified. That needs a
 GPU training run compared with the iteration-2000 standing probe above.
+
+## Jitter, standing and multi-dataset preparation: runtime checks
+
+These checks ran on CPU in the orb. They validate mechanics, not learning quality.
+
+| Check | Result |
+| --- | --- |
+| High-pass response | Gain at 0.5/1/2/5/10/20 Hz: 0.009/0.037/0.149/0.707/0.981/1.000 (Butterworth, −3 dB at 5 Hz) |
+| Known signals | A 0.5 Hz, 0.2 rad sway on all joints plus a 12 Hz, 0.01 rad chatter on joint 3. Total rate 0.453 rad/s (analytic 0.456). Fast max joint is joint 3 at 0.480 rad/s (analytic 0.533 × finite-difference factor 0.906 = 0.483) |
+| Controller metric | Bundle `policy.py` with ONNX in native MuJoCo, 150 closed-loop steps. Its reported total and fast rates equal an offline `jitter.py` computation on its targets within 3.5e-7, and are 0 on reset. Its filter state is bit-identical to `jitter.highpass` |
+| Union preparation | `gpc-prepare-motions --datasets g1-getups g1-crawl --skip-download` (pinned files, checksums verified): 118 clips, 9 of them validation; each mirror shares its original's split |
+| Source layout | For all five requested datasets, MuJoCo FK of tree-order `dps` with pelvis `gts`/`grs` reproduces the stored body positions within 1.1e-6 m (40 clips × 5 frames each) |
+| Training smoke | getups+crawl union, 16 envs, 4 iterations. Miniverse run `trn_86131fcbc9184358b437268f5a1fbaee` (completed); checkpoint 4 ready (`brv_2d5c5f65…`), parity 6e-8. Training state preserved at evaluations 0, 2 and 4, each logging `eval_*/target_rate_*`. Checkpoint 4 logged `standing_clean/*` and `standing_noisy/*`; the untrained policy falls at 0.94 s on both poses |
+| Standing CLI | `gpc-evaluate-stage1 --standing --checkpoint .../policy_0000004.pt` reproduces the checkpoint's standing metrics exactly |

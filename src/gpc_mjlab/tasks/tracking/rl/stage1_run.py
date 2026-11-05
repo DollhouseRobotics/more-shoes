@@ -26,6 +26,7 @@ import torch
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
+from gpc_mjlab.tasks.tracking.rl import standing as S
 from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry, client
@@ -142,6 +143,10 @@ class Stage1Run:
     self.trainer = Stage1Trainer(cfg, self.motions, device)
     self.examples_names = list(cfg.example_clips) or E.select_examples(self.motions)
     self.examples = MotionLibrary(self.motions, "cpu", clip_names=self.examples_names)
+    poses_path = self.run_dir / "standing_poses.json"
+    if not poses_path.exists():
+      poses_path.write_text(json.dumps(S.quiet_poses(self.motions), indent=2))
+    self.standing_poses = json.loads(poses_path.read_text())
     self.binding_path = self.run_dir / "miniverse.json"
     self.binding = self._bind_miniverse()
     self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
@@ -247,6 +252,17 @@ class Stage1Run:
       )
     parity = E.parity(graph, Path(info["onnx"]), samples)
     loop = E.closed_loop_check(out, self.examples, t.tracker, t.kin, t.kin_torso)
+    standing = [
+      S.standing_check(
+        out / "embodiment" / "robot.xml",
+        self.standing_poses,
+        t.tracker,
+        t.kin_torso,
+        t.cfg.action_clip,
+        noisy,
+      )
+      for noisy in (False, True)
+    ]
     record = {
       "step": it,
       "label": f"iter-{it}",
@@ -256,13 +272,18 @@ class Stage1Run:
       "native_sha256": E.sha256(native),
       "parity": parity,
       "closed_loop": loop,
+      "standing": standing,
     }
     (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))
     self.publisher.submit(record)
-    return parity | {
-      "export/closed_loop_success_rate": loop["success_rate"],
-      "export/closed_loop_max_action_diff": loop["max_abs_action_diff"],
-    }
+    return (
+      parity
+      | {
+        "export/closed_loop_success_rate": loop["success_rate"],
+        "export/closed_loop_max_action_diff": loop["max_abs_action_diff"],
+      }
+      | {k: v for s in standing for k, v in s["metrics"].items()}
+    )
 
   # --- loop ---------------------------------------------------------------------
   def log(self, metrics: dict, step: int) -> None:

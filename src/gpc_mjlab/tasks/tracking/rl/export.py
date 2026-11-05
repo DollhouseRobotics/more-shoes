@@ -25,6 +25,7 @@ from torch import nn
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl.networks import Tracker
+from gpc_mjlab.tasks.tracking.mdp import jitter as J
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
@@ -381,6 +382,7 @@ def build_bundle(
     LENGTHS=[int(n) for n in lib.lengths.cpu()],
     OBS_DIM=O.OBS_DIM,
     HISTORY=O.HISTORY,
+    HIGHPASS=J.highpass_coefficients(POLICY_HZ),
   )
   template = (Path(__file__).parent / "miniverse_policy.py").read_text()
   source = "\n".join(f"{k} = {v!r}" for k, v in constants.items()) + "\n\n" + template

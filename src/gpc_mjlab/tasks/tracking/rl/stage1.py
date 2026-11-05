@@ -31,6 +31,7 @@ from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl import state_increments as SI
 from gpc_mjlab.rl.networks import Critic, Tracker, WorldModel
 from gpc_mjlab.rl.replay import Replay
+from gpc_mjlab.tasks.tracking.mdp import jitter as J
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp import rewards as R
@@ -102,6 +103,9 @@ class Stage1Trainer:
     self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=cfg.lr)
     self.replay = Replay(cfg.replay_capacity, cfg.num_envs, device)
     self.default_q = self.train_env.default_q
+    self.action_scale = torch.tensor(
+      [G1.ACTION_SCALE[n] for n in G1.ACTION_JOINT_NAMES], device=device
+    )
     self.soft_lo, self.soft_hi = self.train_env.soft_lo, self.train_env.soft_hi
     self.noise = O.noise_scale(device)
     self.iteration = 0
@@ -560,6 +564,10 @@ class Stage1Trainer:
         if not alive.any():
           break
       traj_t = {k: torch.stack(v) for k, v in traj.items()}
+      # Physical target rates of the deterministic eval actions (jitter.py).
+      live = traj_t["alive"][1:] & traj_t["alive"][:-1]
+      live[: J.SETTLE_STEPS] = False
+      rates = J.target_rate_sums(traj_t["action"] * self.action_scale, live, POLICY_HZ)
       available = torch.minimum(
         self.eval_lib.lengths - 1, torch.full_like(self.eval_lib.lengths, cfg.eval_steps)
       ).float()
@@ -578,6 +586,9 @@ class Stage1Trainer:
         metrics[f"eval_{split}/survived_fraction"] = float((steps[sel] / available[sel]).mean())
         for k, v in acc.items():
           metrics[f"eval_{split}/{k}"] = float((v[sel] / st).mean())
+        metrics |= J.target_rate_metrics(
+          {k: v[sel] for k, v in rates.items()}, G1.ACTION_JOINT_NAMES, f"eval_{split}/"
+        )
       val = torch.tensor([sp == "val" for sp in self.eval_split], device=self.device)
       metrics |= self.heldout_model_errors(traj_t, val)
     after = self.training_fingerprint()

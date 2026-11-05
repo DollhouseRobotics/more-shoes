@@ -7,9 +7,16 @@ separate evaluation environment. The JSON report records per-env episode
 lengths, motion clip/frame, returns and state digests before and after, and the
 evaluation metrics. Nothing is written to the run's checkpoints or Miniverse.
 
-Example:
+With ``--standing`` it instead runs only the native-MuJoCo standing evaluation
+(``rl/standing.py``, clean and with sensor noise) of ``--checkpoint`` (a
+``policy_*.pt`` or ``resume.pt``; default the run's ``resume.pt``) on the run's
+embodiment and standing poses. It needs no GPU.
+
+Examples:
   gpc-evaluate-stage1 --motions data/motions --run-dir runs/stage1-val \\
     --report runs/stage1-val/preservation_report.json
+  gpc-evaluate-stage1 --motions data/motions --run-dir runs/stage1-val --standing \\
+    --checkpoint runs/stage1-val/checkpoints/policy_0002000.pt --report standing.json
 """
 
 from __future__ import annotations
@@ -20,7 +27,10 @@ from pathlib import Path
 
 import torch
 
-from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer
+from gpc_mjlab.rl.networks import Tracker
+from gpc_mjlab.tasks.tracking.mdp import observations as O
+from gpc_mjlab.tasks.tracking.rl import standing as S
+from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, Stage1Trainer, build_kinematics
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stage1_run import env_device
 
@@ -47,11 +57,16 @@ def main() -> None:
   p.add_argument("--report", type=Path, required=True)
   p.add_argument("--collect-steps", type=int, default=37)
   p.add_argument("--device", default=env_device())
+  p.add_argument("--standing", action="store_true", help="only the standing evaluation")
+  p.add_argument("--checkpoint", type=Path, help="tracker file for --standing")
   args = p.parse_args()
   stored = json.loads((args.run_dir / "config.json").read_text())
   stored["actor_betas"] = tuple(stored["actor_betas"])
   stored["example_clips"] = tuple(stored["example_clips"])
   cfg = Stage1Cfg(**stored)
+  if args.standing:
+    standing(args, cfg)
+    return
   t = Stage1Trainer(cfg, args.motions, args.device)
   t.load_resumable(
     torch.load(args.run_dir / "resume.pt", map_location=args.device, weights_only=False)
@@ -85,6 +100,29 @@ def main() -> None:
         "mean_ep_len_s": before_state["mean_ep_len_s"],
         "nonzero_progress_fraction": before_state["nonzero_progress_fraction"],
       }
+    )
+  )
+
+
+def standing(args, cfg: Stage1Cfg) -> None:
+  path = args.checkpoint or args.run_dir / "resume.pt"
+  state = torch.load(path, map_location="cpu", weights_only=False)
+  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, 27)
+  tracker.load_state_dict(state["tracker"])
+  _, kin_torso = build_kinematics("cpu")
+  poses_path = args.run_dir / "standing_poses.json"
+  poses = json.loads(poses_path.read_text()) if poses_path.exists() else S.quiet_poses(args.motions)
+  xml = args.run_dir / "bundle" / "source" / "embodiment" / "robot.xml"
+  results = [
+    S.standing_check(xml, poses, tracker, kin_torso, cfg.action_clip, noisy)
+    for noisy in (False, True)
+  ]
+  report = {"iteration": state.get("iteration"), "checkpoint": str(path), "standing": results}
+  args.report.parent.mkdir(parents=True, exist_ok=True)
+  args.report.write_text(json.dumps(report, indent=2))
+  print(
+    json.dumps(
+      {"iteration": report["iteration"]} | {k: v for r in results for k, v in r["metrics"].items()}
     )
   )
 
