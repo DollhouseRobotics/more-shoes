@@ -20,6 +20,7 @@ defaults for unspecified details (spec "Stage 2 prior: accepted decisions"):
 from __future__ import annotations
 
 import torch
+import torch.distributed as dist
 import torch.nn.functional as F
 from torch import nn
 
@@ -71,10 +72,20 @@ class RunningObsNorm(nn.Module):
 
   @torch.no_grad()
   def update(self, x: torch.Tensor) -> None:
+    """One EMA step from a minibatch. Under data parallelism the batch moments
+    are those of the union of all ranks' minibatches (all-reduced), so every
+    rank keeps identical statistics."""
     x = x.reshape(-1, x.shape[-1]).double()
     d = self.decay
-    self.mean.mul_(d).add_((1 - d) * x.mean(0))
-    self.var.mul_(d).add_((1 - d) * x.var(0, unbiased=False))
+    if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+      moments = torch.stack((x.sum(0), x.square().sum(0), torch.full_like(x[0], len(x))))
+      dist.all_reduce(moments)
+      mean = moments[0] / moments[2]
+      var = (moments[1] / moments[2] - mean.square()).clamp_min(0.0)
+    else:
+      mean, var = x.mean(0), x.var(0, unbiased=False)
+    self.mean.mul_(d).add_((1 - d) * mean)
+    self.var.mul_(d).add_((1 - d) * var)
     self.updates += 1
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -116,6 +127,9 @@ class CodePrior(nn.Module):
     self.head = nn.Linear(d_model, VOCAB)
     mask = torch.triu(torch.full((NUM_TOKENS, NUM_TOKENS), float("-inf")), diagonal=1)
     self.register_buffer("causal_mask", mask, persistent=False)
+
+  def forward(self, obs: torch.Tensor, tokens: torch.Tensor) -> torch.Tensor:
+    return self.logits(obs, tokens)
 
   def logits(self, obs: torch.Tensor, tokens: torch.Tensor) -> torch.Tensor:
     """Causal logits (B, 4, 2401). Position k sees the observation and

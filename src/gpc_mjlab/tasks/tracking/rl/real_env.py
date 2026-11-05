@@ -10,6 +10,7 @@ instances, so side rollouts never touch training episodes.
 
 from __future__ import annotations
 
+import gc
 import os
 
 import torch
@@ -37,6 +38,72 @@ from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary  # noqa: E
 FUTURE_OFFSETS = tuple(range(1, O.FUTURE + 1))
 
 
+class GraphedFn:
+  """Replay a pure, RNG-free tensor function from CUDA graphs, one per input
+  shape. The captured kernels are the eager ones, so results are bitwise
+  equal; only the per-kernel host launch cost disappears. Outputs are cloned
+  from the graph's static buffers."""
+
+  def __init__(self, fn):
+    self.fn = fn
+    self.graphs: dict = {}
+
+  def __call__(self, *args: torch.Tensor):
+    key = tuple((a.shape, a.dtype) for a in args)
+    entry = self.graphs.get(key)
+    if entry is None:
+      static = [a.clone() for a in args]
+      stream = torch.cuda.Stream()
+      stream.wait_stream(torch.cuda.current_stream())
+      with torch.cuda.stream(stream):
+        for _ in range(2):  # warm-up outside capture, as torch.cuda.graph requires
+          self.fn(*static)
+      torch.cuda.current_stream().wait_stream(stream)
+      graph = torch.cuda.CUDAGraph()
+      with torch.cuda.graph(graph):
+        out = self.fn(*static)
+      entry = self.graphs[key] = (graph, static, out)
+    graph, static, out = entry
+    for s, a in zip(static, args, strict=True):
+      s.copy_(a)
+    graph.replay()
+    return torch.utils._pytree.tree_map(torch.clone, out)
+
+
+def capture_set_const(env: ManagerBasedRlEnv) -> None:
+  """Replay MuJoCo Warp's ``set_const`` from one CUDA graph.
+
+  Physics randomization recomputes derived model constants on every reset,
+  which issues about 900 un-graphed Warp launches. The graph holds the same
+  kernels over the same (never replaced) model and data arrays, mirroring how
+  MJLab captures ``step``/``forward``/``reset``. Other levels run as before.
+  """
+  import mujoco_warp as mjwarp
+  import warp as wp
+  from mjlab.managers.event_manager import RecomputeLevel
+
+  sim = env.sim
+  if not sim.use_cuda_graph:
+    return
+  gc_enabled = gc.isenabled()
+  gc.disable()  # as MJLab: no stale-graph destructors recorded into the capture
+  try:
+    with wp.ScopedDevice(sim.wp_device), wp.ScopedCapture() as capture:
+      mjwarp.set_const(sim.wp_model, sim.wp_data)
+  finally:
+    if gc_enabled:
+      gc.enable()
+  graph, eager = capture.graph, sim.recompute_constants
+
+  def recompute(level: RecomputeLevel) -> None:
+    if level != RecomputeLevel.set_const:
+      return eager(level)
+    with wp.ScopedDevice(sim.wp_device):
+      wp.capture_launch(graph)
+
+  sim.recompute_constants = recompute
+
+
 def reference_window(lib: MotionLibrary, clip: torch.Tensor, frame: torch.Tensor):
   """Current reference state and its +1..+10 frames (encoder padding past the end)."""
   offsets = torch.tensor(FUTURE_OFFSETS, device=frame.device)
@@ -56,7 +123,16 @@ class RealEnv:
     episode_steps: int,
     reset_perturbation: bool = True,
     nominal_physics: bool = False,
+    cuda_graphs: bool = False,
+    compile_rewards: bool = False,
   ):
+    """``cuda_graphs`` replays the pure per-step torch calculations (encoder
+    features, forward kinematics and rewards) and the reset-time ``set_const`` from CUDA
+    graphs: bitwise-equal results with far fewer host kernel launches.
+    ``compile_rewards`` also fuses the reward calculation with
+    ``torch.compile`` (equal to eager up to FP32 rounding). Use it only where
+    rewards are diagnostics, as in Stage 2; failures and observations never
+    pass through it."""
     cfg = dollhouse_g1_tracking_env_cfg(
       num_envs, play=nominal_physics, reset_perturbation=reset_perturbation
     )
@@ -91,6 +167,14 @@ class RealEnv:
     self.episode = torch.zeros(n, dtype=torch.long, device=device)
     self.next_episode_id = 0
     self.done = torch.zeros(n, dtype=torch.bool, device=device)
+    self._features = lambda s, now, fut: O.encoder_features(self.kin_torso, s, now, fut)
+    self._outcome = self._step_outcome
+    if compile_rewards:
+      self._outcome = torch.compile(self._step_outcome, dynamic=False)
+    if cuda_graphs and device.startswith("cuda"):
+      self._features = GraphedFn(self._features)
+      self._outcome = GraphedFn(self._outcome)
+      capture_set_const(self.env)
 
   # --- state and observations -------------------------------------------
   def state(self) -> torch.Tensor:
@@ -129,8 +213,15 @@ class RealEnv:
   def policy_inputs(self):
     s = self.state()
     ref_now, ref_future = reference_window(self.lib, self.cmd.clip, self.cmd.frame)
-    features = O.encoder_features(self.kin_torso, s, ref_now, ref_future)
+    features = self._features(s, ref_now, ref_future)
     return s, features, self.history.reshape(self.num_envs, -1)
+
+  def _step_outcome(self, s_next, ref_next, action, prev_action):
+    """Pure post-physics reward calculation (forward kinematics and terms)."""
+    robot_b, ref_b = self.kin(s_next), self.kin(ref_next)
+    return R.tracking_reward(
+      robot_b, ref_b, action, prev_action, s_next[:, 13:40], self.soft_lo, self.soft_hi
+    )
 
   def step(self, action: torch.Tensor, auto_reset: bool = True) -> dict[str, torch.Tensor]:
     """Advance one policy step with the executed normalized ``action``.
@@ -158,10 +249,7 @@ class RealEnv:
       s_next = torch.where(diverged[:, None], s, s_next)
     frame_next = self.cmd.frame
     ref_next = self.lib.state(clip, frame_next)
-    robot_b, ref_b = self.kin(s_next), self.kin(ref_next)
-    terms = R.tracking_reward(
-      robot_b, ref_b, action, self.prev_action, s_next[:, 13:40], self.soft_lo, self.soft_hi
-    )
+    terms = self._outcome(s_next, ref_next, action, self.prev_action)
     failure, dz, dg = R.physical_failure(s_next, ref_next)
     failure = failure | diverged
     clip_end = frame_next >= self.lib.lengths[clip] - 1

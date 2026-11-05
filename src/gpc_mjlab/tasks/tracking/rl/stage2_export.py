@@ -59,6 +59,17 @@ def _frame(robot_state, prev_action, reset, default_q):
   ), keep
 
 
+def _session(onnx_path: Path):
+  """CPU ONNX Runtime session limited to torch's thread budget. ORT's default
+  pool spans every core and spin-waits, which oversubscribes the host when
+  export runs beside training."""
+  import onnxruntime as ort
+
+  opts = ort.SessionOptions()
+  opts.intra_op_num_threads = opts.inter_op_num_threads = torch.get_num_threads()
+  return ort.InferenceSession(str(onnx_path), opts, providers=["CPUExecutionProvider"])
+
+
 def _default_q() -> torch.Tensor:
   return torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in G1.ACTION_JOINT_NAMES])
 
@@ -274,9 +285,7 @@ def build_bundle(
 def parity(graph: PriorPolicyGraph, onnx_path: Path, samples: list[tuple]) -> dict[str, float]:
   """Max native/ONNX Runtime differences per output over ``samples`` of
   (robot_state, past_obs, prev_action, reset, uniform)."""
-  import onnxruntime as ort
-
-  sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+  sess = _session(onnx_path)
   graph = graph.cpu().eval()
   worst = {n: 0.0 for n, _ in OUTPUTS}
   token_mismatch = 0
@@ -317,9 +326,7 @@ def latency(onnx_path: Path, repeats: int = 50) -> dict[str, float]:
   """Batch-1 ONNX Runtime CPU latency of one control step on this host."""
   import time
 
-  import onnxruntime as ort
-
-  sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+  sess = _session(onnx_path)
   feeds = {n: t.numpy() for (n, _, _), t in zip(INPUTS, _example(INPUTS), strict=True)}
   for _ in range(3):
     sess.run(None, feeds)
@@ -349,7 +356,6 @@ def closed_loop_check(
   fails when the pelvis falls below ``cfg.fall_height_m``.
   """
   import mujoco
-  import onnxruntime as ort
 
   # The embodiment has no ground (Miniverse supplies it): add the training
   # plane, as the Stage 1 check does, or the robot free-falls.
@@ -357,9 +363,7 @@ def closed_loop_check(
   spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0.0, 0.0, 0.05])
   model = spec.compile()
   data = mujoco.MjData(model)
-  sess = ort.InferenceSession(
-    str(bundle_dir / "models" / "prior.onnx"), providers=["CPUExecutionProvider"]
-  )
+  sess = _session(bundle_dir / "models" / "prior.onnx")
 
   class Model:
     def run(self, feeds):

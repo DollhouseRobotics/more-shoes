@@ -53,6 +53,16 @@ class Stage2Cfg:
   eval_seed: int = 12345
   example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse start poses
   demo_seeds: int = 8  # Miniverse sampler-seed choices
+  # --- Choices: throughput (no effect on the recipe's data or updates) ------
+  cuda_graphs: bool = True  # bitwise-equal CUDA-graph replay of per-step env calculations
+  compile_rewards: bool = True  # fuse the diagnostic-only real reward terms (torch.compile)
+  tf32_prior: bool = True  # TF32 matmuls in prior optimization only; teacher, eval, export FP32
+  compile_prior: bool = True  # torch.compile the prior's training loss
+  async_collect: bool = False  # collector process per rank runs ahead of optimization
+  prefetch: int = 2  # rollout buffers per rank and env group (async collection)
+  env_groups: int = 1  # >1: simulate G x num_envs envs, one group per iteration (see stage2_async)
+  async_eval: bool = True  # evaluate weight snapshots in a separate process (async collection)
+  export_workers: int = 16  # background export processes; one export takes ~4 min on 2 CPU threads
 
   def validate(self) -> None:
     if self.d_model not in WIDTHS:

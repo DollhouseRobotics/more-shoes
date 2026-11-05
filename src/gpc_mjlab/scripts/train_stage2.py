@@ -12,14 +12,25 @@ Example:
 Re-running the same command resumes ``<run-dir>/resume.pt`` and the same
 Miniverse run; the stored configuration is authoritative. Requires
 MINIVERSE_API_TOKEN.
+
+Data-parallel training on several GPUs (one rank per GPU, 1024 environments
+and 1024-example minibatches per rank, averaged gradients):
+  torchrun --standalone --nproc-per-node 4 -m gpc_mjlab.scripts.train_stage2 ... \\
+    --set async_collect=true
+Start one CUDA MPS daemon for all GPUs first (nvidia-cuda-mps-control -d) so
+each rank's trainer and collector share the GPU concurrently (~23% faster).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 from dataclasses import fields
 from pathlib import Path
+
+import torch
+import torch.distributed as dist
 
 from gpc_mjlab.tasks.tracking.rl.stage1_run import env_device
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
@@ -53,6 +64,13 @@ def main() -> None:
   p.add_argument("--device", default=env_device())
   p.add_argument("--set", nargs="*", default=[], help="Stage2Cfg overrides, key=json")
   args = p.parse_args()
+  world = int(os.environ.get("WORLD_SIZE", "1"))
+  rank = int(os.environ.get("RANK", "0"))
+  if world > 1:
+    local = int(os.environ["LOCAL_RANK"])
+    args.device = f"cuda:{local}"
+    torch.cuda.set_device(args.device)
+    dist.init_process_group("nccl", device_id=torch.device(args.device))
   overrides = parse_overrides(args.set)
   if args.width is not None:
     overrides["d_model"] = args.width
@@ -67,8 +85,11 @@ def main() -> None:
       raise SystemExit("--width is required for a new run (512 or 1024)")
     cfg = Stage2Cfg(**overrides)
     cfg.validate()
-    args.run_dir.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(json.dumps(cfg.to_dict(), indent=2))
+    if world > 1:
+      dist.barrier()  # every rank has read that no stored config exists
+    if rank == 0:
+      args.run_dir.mkdir(parents=True, exist_ok=True)
+      config_path.write_text(json.dumps(cfg.to_dict(), indent=2))
   run = Stage2Run(
     cfg,
     args.motions,
@@ -78,18 +99,22 @@ def main() -> None:
     args.device,
     args.run_dir.name,
   )
-  print(
-    json.dumps(
-      {
-        "miniverse_run": run.binding["run_id"],
-        "bundle": run.binding["bundle_id"],
-        "source_revision": run.binding["source_revision"],
-        "teacher": run.binding["teacher"],
-      }
-    ),
-    flush=True,
-  )
+  if rank == 0:
+    print(
+      json.dumps(
+        {
+          "miniverse_run": run.binding["run_id"],
+          "bundle": run.binding["bundle_id"],
+          "source_revision": run.binding["source_revision"],
+          "teacher": run.binding["teacher"],
+          "ranks": world,
+        }
+      ),
+      flush=True,
+    )
   run.run(args.iterations)
+  if world > 1:
+    dist.destroy_process_group()
 
 
 if __name__ == "__main__":
