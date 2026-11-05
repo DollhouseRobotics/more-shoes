@@ -233,7 +233,7 @@ class Stage1Trainer:
     # with training; keep them unscaled.
     hn = self.tracker.history_norm
     for f in range(O.HISTORY):
-      sl = slice(f * O.OBS_DIM + 60, (f + 1) * O.OBS_DIM)
+      sl = slice(f * O.OBS_DIM + O.PREV_ACTION.start, f * O.OBS_DIM + O.PREV_ACTION.stop)
       hn.mean[sl], hn.std[sl] = 0.0, 1.0
     t, e = self.replay.sample_windows(samples, 1)
     w = self.replay.window(t, e, 1)
@@ -243,7 +243,7 @@ class Stage1Trainer:
     ref1 = self.lib.state(w["clip"][:, 0].long(), w["frame"][:, 0].long() + 1)
     self.world.failure_norm.fit(R.failure_features(s1, ref1))
     ctx_n = normalize_context(st["context"])
-    prev = hist[:, -1, 60:87]
+    prev = hist[:, -1, O.PREV_ACTION]
     rem = self.remaining(self.lib, clip, frame)
     cf = self.critic_features(st["state"], prev, ctx_n, rem, ref_now, enc)
     self.critic.norm.fit(cf)
@@ -303,7 +303,7 @@ class Stage1Trainer:
     ctx_n, bias = normalize_context(ctx), ctx[:, 5 : 5 + NA]
     clip, frame = st["clip"].long(), st["frame"].long()
     length = lib.lengths[clip]
-    prev = hist[:, -1, 60:87]
+    prev = hist[:, -1, O.PREV_ACTION]
     survival = torch.ones(B, device=self.device)
     valid = torch.ones(B, device=self.device)
     ret = torch.zeros(B, device=self.device)

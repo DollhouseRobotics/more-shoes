@@ -34,7 +34,7 @@ publish exactly as before).
 ## Teacher contract
 
 `--teacher` is a Stage 1 or Stage 1.5 `policy_state()` file, as agreed with
-the Stage 1.5 implementation: `tracker` (a `Tracker(690, 870, 27)` state
+the Stage 1.5 implementation: `tracker` (a `Tracker(690, 900, 27)` state
 dict with its fixed encoder/history normalizers), `iteration`, `cfg` with
 `action_clip` (5.0, checked) and, for Stage 1.5, `stage = "1.5"` with its
 initialization and stratification identities. The teacher is loaded in eval
@@ -58,7 +58,7 @@ A run directory refuses a different teacher on resume.
   `FSQTokenization`: consecutive groups, little-endian mixed radix over level
   indices). Unpacking uses float `Floor` arithmetic so it exports to ONNX.
 - Prior input: the newest frame of the teacher decoder's history at the same
-  state and time as the label, that is, the noisy 87-scalar sensor frame with
+  state and time as the label, that is, the noisy 90-scalar sensor frame with
   the executed previous action. The deployment graph uses the clean frame with
   no calibration bias, as the Stage 1 export does.
 - Observation statistics: float64 mean/variance updated by EMA 0.999 from each
@@ -66,7 +66,7 @@ A run directory refuses a different teacher on resume.
   epsilon 1e-5, initial mean 0 and variance 1, clamp +/-5. Fixed during
   collection, evaluation, generation and export; saved and resumed with the
   prior.
-- Observation encoder `Linear(87, d) -> GELU -> Linear(d, d)`. Tokens of the
+- Observation encoder `Linear(90, d) -> GELU -> Linear(d, d)`. Tokens of the
   earlier groups are embedded by a biased linear layer on their one-hot
   vectors (implemented as a column lookup), as GPC-code's token encoder.
   Sequence `[context, token0, token1, token2]` plus learned positions
@@ -159,6 +159,8 @@ A run directory refuses a different teacher on resume.
   action RMS as step metrics.
 
 ## Validation evidence (mechanics only)
+
+This evidence predates the 90-scalar sensor frame with base linear velocity (spec, Observations). It used the earlier 87-scalar frame, and its smoke teachers and checkpoints do not load in the current code.
 
 Hardware: CPU-only Amp orb (2 cores, 3.9 GB RAM, no GPU). Dependencies are
 the locked `uv.lock` (`uv sync --extra cpu`). Corpus: a 400-clip smoke subset

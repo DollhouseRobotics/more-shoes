@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import torch
 
+from gpc_mjlab.tasks.tracking.mdp import observations as O
+
 FIELDS = {
   "state": 67,
   "next_state": 67,
-  "obs": 87,
+  "obs": O.OBS_DIM,
   "action": 27,
   "context": 113,
 }

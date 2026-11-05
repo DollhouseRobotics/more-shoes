@@ -187,6 +187,8 @@ Stage 1 code path. There is no separate export CLI, the same as Stage 1.
 
 ## Validation evidence (mechanics only)
 
+This evidence predates the 90-scalar sensor frame with base linear velocity (spec, Observations). It used the earlier 87-scalar frame, and its smoke teachers and checkpoints do not load in the current code.
+
 These are bounded CPU runtime checks in an orb (2 vCPU, about 3.9 GB, no GPU,
 `torch 2.15.0+cpu`, `compile=false`). They validate mechanics, invariants,
 resume, export and publication. They say nothing about refinement quality.

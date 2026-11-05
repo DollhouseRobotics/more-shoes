@@ -86,7 +86,7 @@ Robo-GPC's discrete representation.
 | Encoder and decoder | Train jointly through the imagined tracking objective and the FSQ straight-through estimator | Decision combining SM and RG |
 | Reference encoder | Compress the future reference window into 16 latent scalars; apply FSQ before decoding | RG |
 | Decoder | Consume quantized latent and local proprioceptive history; no direct reference-motion, global trajectory or privileged-state bypass | RG, with SM history |
-| Actor privilege restriction | Do not expose ground-truth base linear velocity or anchor position as decoder sensor inputs | RG Section 3.2 |
+| Actor privilege restriction | Do not expose anchor or root position as decoder sensor inputs. Base linear velocity is exposed as a noisy state-estimate input (see Observations) | RG Section 3.2, amended by Decision |
 | Privileged training inputs | World model and critic may use physical state and realized simulator context; these are not decoder inputs | SM, RG |
 | Eventual teacher separation | Encoder produces discrete codes; decoder must operate from local observations and those codes without needing the reference encoder at inference | RG |
 
@@ -196,18 +196,28 @@ future reference frames directly.
 | --- | --- | --- | --- |
 | Joint positions relative to the default pose | 27 | Uniform [-0.01, 0.01] rad per dimension | SM Table A.1, Decision |
 | Joint velocities | 27 | Uniform [-0.5, 0.5] rad/s per dimension | SM Table A.1, Decision |
+| Base linear velocity in the base frame, from state estimation | 3 | Uniform [-0.5, 0.5] m/s per dimension | BM-code, Decision |
 | Base angular velocity from the IMU | 3 | Uniform [-0.2, 0.2] rad/s per dimension | SM Table A.1, Decision |
 | Gravity projected into the base frame | 3 | Uniform [-0.05, 0.05] per dimension | SM Table A.1, Decision |
 | Previous normalized action | 27 | No additional sensor corruption | SM Table A.1, Decision |
 
-Each observation has 87 scalars. The last 10 observations include the current
-observation and nine preceding observations, each paired with its previous
-action. This gives 870 history scalars and, with the selected 16D latent, 886
-decoder inputs. These dimensions are derived; the corresponding stock-G1
-paper observation has 93 scalars per frame.
+Each observation has 90 scalars, in the table's order. The last 10
+observations include the current observation and nine preceding observations,
+each paired with its previous action. This gives 900 history scalars and, with
+the selected 16D latent, 916 decoder inputs. These dimensions are derived; the
+corresponding stock-G1 paper observation has 93 scalars per frame.
 
-The decoder does not receive base linear velocity, absolute root position,
-privileged simulator context or a direct reference-motion input. Joint
+Base linear velocity is our decision of 2026-11-05. Robo-GPC Section 3.2
+omits it because its robot had no state estimation. The Dollhouse robot does
+estimate base velocity, and the Stage 1 validation run without it drifted
+0.4–0.6 m in 10 s while holding a single standing pose. The term matches
+BeyondMimic's policy `base_lin_vel`: the pelvis free-joint linear velocity in
+the pelvis frame, with BeyondMimic's ±0.5 m/s uniform noise. The rewards are
+unchanged. Checkpoints with the earlier 87-scalar frame are not compatible.
+
+The decoder does not receive absolute root or anchor position, privileged
+simulator context or a direct reference-motion input. Position has no stable
+origin in open-ended token generation, and odometry position drifts. Joint
 positions are offsets from the default pose, not the absolute positions used
 by the existing SuperMimic-style tracker.
 
@@ -839,9 +849,10 @@ but does not specify model or feed-forward width.
 ### Prior observations
 
 Condition the prior on one current proprioceptive observation frame, not the
-decoder's ten-frame sensor history. Use the selected 87-scalar per-frame
+decoder's ten-frame sensor history. Use the selected 90-scalar per-frame
 observation channels and order: 27 joint-position offsets, 27 joint velocities,
-3 gyro values, 3 projected-gravity values and 27 previous-action values.
+3 base linear-velocity values, 3 gyro values, 3 projected-gravity values and
+27 previous-action values.
 Previous action remains part of that single frame; do not add a separate
 sequence of past FSQ outputs. Encode the frame into the transformer's
 observation context using GPC-code's normalized-input MLP structure: linear
@@ -851,7 +862,7 @@ preserving the source experiment's tie to model width.
 
 This is our explicit single-frame decision following Robo-GPC's current-
 observation conditioning, not a claim that the paper specifies our Dollhouse
-87-dimensional layout. Keep the frozen action decoder's ten-frame history
+90-dimensional layout. Keep the frozen action decoder's ten-frame history
 unchanged. At each control step, generate the grouped codes autoregressively
 conditioned on this observation and earlier grouped codes within that same
 step, as in Robo-GPC Equation 2. Do not carry prior-step code tokens as an

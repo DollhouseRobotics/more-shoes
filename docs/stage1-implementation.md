@@ -96,9 +96,13 @@ limit warnings are expected at these budgets; constraint overflow is logged
   +1..+10 frames, expressed relative to the actual torso in robot-yaw axes;
   orientation as the first two rotation-matrix columns. Yaw extraction uses
   the projected body x axis (no `atan2`), so the same function exports to ONNX.
-- Actor observation: sensed joint position (true + calibration bias) minus
-  default pose, joint velocity, pelvis gyro, projected gravity, previous
-  executed normalized action. Uniform noise per spec is drawn outside the model.
+- Actor observation (90 scalars): sensed joint position (true + calibration
+  bias) minus default pose, joint velocity, pelvis-frame base linear
+  velocity, pelvis gyro, projected gravity, previous executed normalized
+  action. Uniform noise per spec is drawn outside the model. The imagined
+  observation takes base velocity from the model-predicted state. The
+  validation run below used the earlier 87-scalar frame, without base
+  velocity.
 - Action: the decoder output is clipped to ±5 normalized units in collection,
   imagination and deployment alike, purely as a numerical guard
   (`real/action_clip_fraction` and `actor/action_clip_fraction` are logged).
@@ -267,6 +271,9 @@ Acceptance gates, measured on the validation run unless stated:
 
 ## Validation results
 
+This run predates base linear velocity in the observation. Its checkpoints
+use the 87-scalar frame and do not load in the current code.
+
 The validation run stopped at iteration 2000, once every gate passed. That
 is 5,189 vector steps, about 21 M real environment steps, at 2.05 s per
 iteration and 26.6 k environment steps/s on one RTX 5090. It used 2.54
@@ -348,3 +355,33 @@ Evidence (outside Git):
   policy checkpoints, iteration-2000 `resume.pt`, standing probe outputs,
   GPU log and the training log with solver warnings filtered out.
 - On Miniverse: the durable metric spool and both checkpoints.
+
+## Base linear velocity observation: runtime checks
+
+These checks exercise the mechanics of the 90-scalar frame. They do not
+measure learning quality or standing drift. They ran in a CPU orb (2 vCPU,
+torch 2.15.0+cpu, `compile=false`) on a scratch 117-clip subset. The subset
+is every 40th shard-3 record of corpus revision 7dae6da0, prepared by
+`gpc-prepare-motions` (115 train / 2 validation clips; qpos sha256
+`a168407f…`).
+
+| Check | Result |
+| --- | --- |
+| Observation values | Over 200 random native-MuJoCo states, frame channels 54:57 and 57:60 equal `mj_objectVelocity(mjOBJ_XBODY, pelvis, local)` linear and angular velocity within 1.6e-15 |
+| Sensor noise | Channels 54:57 are uniform on [-0.5, 0.5] (empirical std 0.2890 vs 0.2887); previous-action channels 63:90 are uncorrupted |
+| Training and resume | 16 envs, iterations 0→6, then a resume to 12 of the same run directory (`[resume] iteration 6, replay 79`); no non-finite metric; training state preserved at evaluations 0, 3, 6 and 9 |
+| Export | ONNX `history` output is 900 wide and `past_obs` is 810; the bundle controller has `OBS_DIM = 90`. Native/ONNX parity at steps 6 and 12: targets ≤ 7.5e-8, zero FSQ code mismatches. Closed-loop exported vs training-code action ≤ 1.8e-7 |
+| Miniverse | Run `trn_62f705552b4a444094590347362e0788` (private, organization-owned, completed). Checkpoints 6 (`tck_323dceab…`, `brv_98069aec…`) and 12 (`tck_cb77e348…`, `brv_e3c33e42…`) are both ready. `gpc-check-miniverse training-trn_62f705552b4a444094590347362e0788@brv_e3c33e424d7f4a4db87997c452937c3d --motions 4` passed: all 4 references ran 150 steps; the untrained policy falls at 0.56–1.08 s |
+
+Command:
+
+```bash
+gpc-train-stage1 --motions MOTIONS --run-dir runs/stage1-obs90-smoke --iterations 6 \
+  --device cpu --set num_envs=16 replay_capacity=200 model_batch_size=64 actor_batch=16 \
+  critic_minibatches=2 eval_interval=3 eval_envs=8 eval_steps=50 checkpoint_interval=6 \
+  resume_interval=3 compile=false example_clips=jog_ff_stop_225_R_002__A267,injured_torso_walk_ff_start_360_R_001__A338,chefs_kiss_R_004__A047_M,fixing_something_001__A405
+# then the same command with --iterations 12 resumes it
+```
+
+Whether base velocity reduces standing drift is still unverified. That needs a
+GPU training run compared with the iteration-2000 standing probe above.

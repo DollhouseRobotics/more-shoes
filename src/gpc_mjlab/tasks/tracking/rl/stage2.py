@@ -7,7 +7,7 @@ Each iteration (GPC-code supervised expert-rollout loop):
    same state and time as the prior observation, its decoder drives the robot
    from those codes and the ten-frame sensor history, plus Gaussian action
    noise (sigma 1e-4). Episodes continue across iterations.
-2. One shuffled pass of minibatches over the (current 87-D sensor frame,
+2. One shuffled pass of minibatches over the (current 90-D sensor frame,
    4 packed tokens) pairs: update the observation statistics, teacher-forced
    cross-entropy with label smoothing 0.01, AdamW, global-norm clip 100.
 
@@ -57,7 +57,7 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
   """Frozen teacher from a Stage 1 or Stage 1.5 ``policy_state()`` file.
 
   Contract agreed with the Stage 1.5 implementation: ``tracker`` is a
-  ``Tracker(690, 870, 27)`` state dict with its fixed normalizers, ``cfg``
+  ``Tracker(690, 900, 27)`` state dict with its fixed normalizers, ``cfg``
   holds ``action_clip``, and Stage 1.5 files add ``stage = "1.5"``.
   """
   state = torch.load(path, map_location="cpu", weights_only=False)
@@ -200,7 +200,7 @@ class Stage2Trainer:
   # --- expert collection ---------------------------------------------------
   @torch.no_grad()
   def collect(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """One fresh rollout: (T, N, 87) sensor frames, (T, N, 4) tokens, (T, N, 16) codes."""
+    """One fresh rollout: (T, N, 90) sensor frames, (T, N, 4) tokens, (T, N, 16) codes."""
     cfg, env = self.cfg, self.train_env
     T, n = cfg.rollout_steps, cfg.num_envs
     obs = torch.empty(T, n, O.OBS_DIM, device=self.device)
