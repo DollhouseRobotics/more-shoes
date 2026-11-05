@@ -513,7 +513,11 @@ def closed_loop_check(
 
   from gpc_mjlab.tasks.tracking.mdp import rewards as R
 
-  model = mujoco.MjModel.from_xml_path(str(bundle_dir / "embodiment" / "robot.xml"))
+  # The embodiment has no ground (Miniverse supplies it), so add the training
+  # plane; without it the robot free-falls and every reference "fails" at 0.24 s.
+  spec = mujoco.MjSpec.from_file(str(bundle_dir / "embodiment" / "robot.xml"))
+  spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0.0, 0.0, 0.05])
+  model = spec.compile()
   data = mujoco.MjData(model)
   sess = ort.InferenceSession(
     str(bundle_dir / "models" / "tracker.onnx"), providers=["CPUExecutionProvider"]
