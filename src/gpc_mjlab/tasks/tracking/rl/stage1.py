@@ -671,9 +671,11 @@ class Stage1Trainer:
     self.replay.load_state_dict(state["replay"])
     self.iteration, self.vector_steps = state["iteration"], state["vector_steps"]
     self.normalizers_fitted = state["normalizers_fitted"]
-    torch.set_rng_state(state["rng"]["cpu"])
+    # torch.load(map_location=device) moves the RNG ByteTensors too; the
+    # generator setters require CPU tensors.
+    torch.set_rng_state(state["rng"]["cpu"].cpu())
     if "cuda" in state["rng"] and self.device.startswith("cuda"):
-      torch.cuda.set_rng_state(state["rng"]["cuda"], self.device)
+      torch.cuda.set_rng_state(state["rng"]["cuda"].cpu(), self.device)
     # Live simulator episodes are not part of the native state: restart them
     # with fresh episode ids so no replay window crosses the gap.
     self.train_env.next_episode_id = state["next_episode_id"]
