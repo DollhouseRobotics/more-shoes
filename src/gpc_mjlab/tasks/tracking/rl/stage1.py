@@ -207,6 +207,7 @@ class Stage1Trainer:
           "real/action_clip_fraction": clipped.float().mean(),
           "real/action_abs_mean": action.abs().mean(),
           "sim/max_nefc": info["max_nefc"],
+          "sim/diverged_envs": info["diverged"],
           "sim/nefc_overflow_fraction": info["nefc_overflow"],
           "sim/contacts_per_world": info["contacts_per_world"],
         }

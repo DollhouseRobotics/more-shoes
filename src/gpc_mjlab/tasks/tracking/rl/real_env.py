@@ -17,6 +17,7 @@ import torch
 os.environ.setdefault("MJLAB_WARP_QUIET", "1")
 
 from mjlab.envs import ManagerBasedRlEnv  # noqa: E402
+from mjlab.utils.nan_guard import NanGuard  # noqa: E402
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1  # noqa: E402
 from gpc_mjlab.tasks.tracking.config.dollhouse_g1.env_cfgs import (  # noqa: E402
@@ -143,6 +144,18 @@ class RealEnv:
     tree_action[:, self.a2t] = action
     self.env.step(tree_action)
     s_next = self.state()
+    # A diverged world (non-finite physics state) ends its episode as a
+    # failure. Its replay transition keeps the finite pre-step state so NaN
+    # never reaches replay, rewards or the sampler; the reset clears the world.
+    diverged = NanGuard.detect_nans(self.env.sim.data) | ~torch.isfinite(s_next).all(-1)
+    if diverged.any():
+      ids = diverged.nonzero().squeeze(-1)
+      print(
+        f"[sim] non-finite state in {len(ids)} env(s): clips {self.cmd.clip[ids].tolist()[:8]} "
+        f"frames {frame[ids].tolist()[:8]}",
+        flush=True,
+      )
+      s_next = torch.where(diverged[:, None], s, s_next)
     frame_next = self.cmd.frame
     ref_next = self.lib.state(clip, frame_next)
     robot_b, ref_b = self.kin(s_next), self.kin(ref_next)
@@ -150,6 +163,7 @@ class RealEnv:
       robot_b, ref_b, action, self.prev_action, s_next[:, 13:40], self.soft_lo, self.soft_hi
     )
     failure, dz, dg = R.physical_failure(s_next, ref_next)
+    failure = failure | diverged
     clip_end = frame_next >= self.lib.lengths[clip] - 1
     timeout = self.ep_len + 1 >= self.episode_steps
     reward = terms["total"]
@@ -187,6 +201,7 @@ class RealEnv:
       max_nefc=nefc.max(),
       nefc_overflow=(nefc >= self.njmax).float().mean(),
       contacts_per_world=self.env.sim.data.nacon[0] / self.num_envs,
+      diverged=diverged.float().sum(),
     )
     obs = self.observe(s_next, action)
     self.history = torch.cat((self.history[:, 1:], obs[:, None]), 1)
