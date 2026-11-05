@@ -414,7 +414,8 @@ These checks ran on CPU in the orb. They validate mechanics, not learning qualit
 
 ## Full Stage 1 run on the five-dataset union (launched 2026-11-05)
 
-This is a full training run, not a validation run, and is still in progress.
+This is a full training run, not a validation run. It was stopped at iteration
+8000 and replaced by the foot-slip run below; it remains the no-penalty baseline.
 
 | Item | Value |
 | --- | --- |
@@ -426,3 +427,40 @@ This is a full training run, not a validation run, and is still in progress.
 | Miniverse | Run [trn_8ef3895d2adb425e908d1dfd545a8f54](https://miniverse.bot/training/trn_8ef3895d2adb425e908d1dfd545a8f54) (private, organization-owned). Source bundle `gpc-mjlab-stage1-stage1-full-union@brv_4306c4626fdd440a840595d395a89aeb`, with 16 switcher references (no crawl clip fits the 4–12 s limit) |
 | Standing poses | `salute_002__A039_M`, `don_t_know_2_001__A042_M`, `exercise_1_003__A042_M`, `don_t_know_2_001__A042`, `show_bicep_002__A042_M` |
 | Launch notes | The first two launches failed before training. First, the 26-reference switcher exceeded the 64 KiB controller limit, fixed by 4254803. Second, a Miniverse deployment at about 03:00 UTC broke bundle preprocessing; the Miniverse thread fixed it and cleared the cached failure. Since that deployment, a new checkpoint ONNX can take up to 15 minutes to reach ready (TensorRT build budget) |
+
+Standing evaluation of this run (10 s, 5 poses; pelvis XY drift in metres, clean/noisy):
+
+| Checkpoint | 1000 | 2000 | 3000 | 4000 | 5000 | 6000 | 7000 | 8000 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Clean drift | 1.99 | 0.76 | 0.15 | 0.04 | 0.08 | 0.86 | 0.34 | 0.69 |
+| Noisy drift | 2.27 | 0.33 | 0.18 | 0.07 | 0.13 | 0.54 | 0.17 | 0.45 |
+| Clean target rate (rad/s) | 3.09 | 1.28 | 0.79 | 0.30 | 1.08 | 0.78 | 1.70 | 1.25 |
+
+Drift returned after checkpoint 5000 and did not recover by 8000, the agreed
+decision point. Checkpoints 1000–8000 are ready on Miniverse; native
+`resume.pt` at iteration 8000 is kept on the host. The Miniverse run was set
+to `stopped`. Validation at 8000: success 0.957, normalized return 0.755,
+preservation 1 at every evaluation.
+
+## Full Stage 1 run with the foot-slip penalty (launched 2026-11-05)
+
+Replaces the run above with the spec's foot-slip decision (Extreme-RGMT weight
+-0.1, MJLab `feet_slip` form, kinematic contact below 0.05 m). Same host,
+corpus, config, seeds and command apart from the run directory.
+
+| Item | Value |
+| --- | --- |
+| Code | 40fdaf7 (clean) |
+| Command | `gpc-train-stage1 --motions /root/data/motions --run-dir runs/stage1-full-union-footslip --iterations 320000` |
+| Miniverse | Run [trn_ee1c3c42f26b442a964e958b48943378](https://miniverse.bot/training/trn_ee1c3c42f26b442a964e958b48943378) (private, organization-owned). Source bundle `gpc-mjlab-stage1-stage1-full-union-footslip@brv_c918deb004a7451f8e2950008e1d066a` |
+
+Pre-launch runtime checks (host CPU, real union corpus, 300 random clips,
+116,664 reference frames):
+
+| Check | Result |
+| --- | --- |
+| Faithful tracking | Robot equal to reference: mean foot-slip reward -0.0049 per step (1st percentile -0.096); 63% of foot-frames in contact; maximum total stays 5.0 |
+| Rigid slide | Adding 0.3 m/s world-x velocity to quiet double-stance frames gives -0.01806 (expected -0.1 × 2 × 0.09 = -0.018) and slip speed 0.301 m/s |
+| Gradient | d(foot slip)/d(base vx) = -0.1202 (expected -0.12), all finite |
+| Lifted feet | Raising those frames by 0.1 m gives zero penalty and zero contact |
+| Training smoke | 16 envs, 4 iterations on the union corpus. Miniverse run `trn_f9e6e16792ce48f8a75771425ba5d08a`; checkpoint 4 ready (`tck_c1483b05…`, `brv_fae347da…`), parity 3e-8. `real/reward_foot_slip` -0.011, `real/foot_slip_speed` 0.15 m/s, no non-finite metric, preservation 1 at evaluations 0, 2 and 4 |
