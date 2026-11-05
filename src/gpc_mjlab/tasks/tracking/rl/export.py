@@ -303,12 +303,19 @@ def write_embodiment(directory: Path, velocity_limit: float | None = None) -> li
 
 
 def select_examples(
-  motions: Path, per_category: int = 2, min_s: float = 4.0, max_s: float = 12.0
+  motions: Path,
+  per_category: int = 2,
+  min_s: float = 4.0,
+  max_s: float = 12.0,
+  max_total: int = 16,
 ) -> list[str]:
   """Deterministic held-out switcher references: per category, the first
-  non-mirrored validation clips of 4-12 s by name hash."""
+  non-mirrored validation clips of 4-12 s by name hash.
+
+  At most ``max_total`` (the controller source must stay under 64 KiB): every
+  category's first clip comes before any category's second."""
   clips = json.loads((Path(motions) / "clips.json").read_text())
-  out = []
+  ranked = []
   for category in sorted({c["category"] for c in clips}):
     pool = [
       c["name"]
@@ -319,8 +326,9 @@ def select_examples(
       and min_s * POLICY_HZ <= c["frames"] <= max_s * POLICY_HZ
     ]
     pool.sort(key=lambda n: hashlib.sha256(n.encode()).hexdigest())
-    out += pool[:per_category]
-  return out
+    ranked += [(rank, category, name) for rank, name in enumerate(pool[:per_category])]
+  kept = sorted(ranked)[:max_total]
+  return [name for _, _, name in sorted(kept, key=lambda x: (x[1], x[0]))]
 
 
 def reset_states(lib: MotionLibrary) -> list[dict]:
