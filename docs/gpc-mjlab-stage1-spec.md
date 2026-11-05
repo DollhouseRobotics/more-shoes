@@ -952,3 +952,10 @@ the first supervised optimization pass.
 
 Do not infer a missing historical paper setting from a regenerated example.
 Future source updates must not silently change this pinned recipe.
+
+The Stage 2 implementation's MJLab, teacher-checkpoint, export and resume
+contracts (prior input frame, token packing, sampler formulation, observation
+statistics state, expert reset sampling, checkpoint cadence and Miniverse
+bundle) are recorded as engineering choices, not paper values, in
+[stage2-implementation.md](stage2-implementation.md). The budgets, acceptance
+gates, width selection and corpus coverage listed above remain open.

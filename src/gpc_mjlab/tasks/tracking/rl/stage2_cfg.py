@@ -1,0 +1,77 @@
+"""Stage 2 prior-training configuration.
+
+Values marked Spec are accepted decisions in the specification's Stage 2
+section (Robo-GPC, then pinned original-GPC code defaults); values marked
+Choice are engineering choices recorded in docs/stage2-implementation.md.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+
+from gpc_mjlab.rl.prior import WIDTHS
+
+
+@dataclass
+class Stage2Cfg:
+  # --- Spec: architecture -------------------------------------------------
+  d_model: int = 0  # 512 or 1024; required, no production width is selected yet
+  num_layers: int = 3
+  num_heads: int = 8
+  dropout: float = 0.1
+  norm_ema_decay: float = 0.999  # observation statistics, not model weights
+  norm_clamp: float = 5.0
+  # --- Spec: optimization ---------------------------------------------------
+  lr: float = 1e-4  # constant, no warm-up, not scaled with GPU count
+  betas: tuple[float, float] = (0.9, 0.999)
+  eps: float = 1e-8
+  weight_decay: float = 0.01
+  label_smoothing: float = 0.01
+  grad_clip_norm: float = 100.0
+  # --- Spec: collection and limits --------------------------------------------
+  num_envs: int = 1024  # per GPU
+  batch_size: int = 1024  # examples per GPU minibatch
+  rollout_steps: int = 64  # fresh real expert rollout per iteration
+  mini_epochs: int = 1  # one shuffled pass
+  action_noise_std: float = 1e-4  # executed collection noise, normalized units
+  eval_interval: int = 200  # iterations
+  latest_interval: int = 10  # resumable + latest inference state
+  checkpoint_interval: int = 1000  # numbered policy checkpoint, exported and published
+  max_transitions: int = 10_000_000_000_000  # GPC launcher ceiling, never a budget
+  top_p: float = 0.9
+  temperature: float = 1.0
+  episode_seconds: float = 10.0  # Stage 1 task contract
+  gamma: float = 0.99  # Stage 1 episode-return bookkeeping only (no RL loss)
+  # --- Choices --------------------------------------------------------------
+  action_clip: float = 5.0  # must equal the teacher's
+  eval_envs: int = 64  # half held-out validation clips, half training clips
+  eval_steps: int = 500
+  fall_height_m: float = 0.4  # generation failure: pelvis below this height
+  log_interval: int = 1
+  flush_seconds: float = 20.0
+  seed: int = 1
+  eval_seed: int = 12345
+  example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse start poses
+  demo_seeds: int = 8  # Miniverse sampler-seed choices
+
+  def validate(self) -> None:
+    if self.d_model not in WIDTHS:
+      raise ValueError(f"set d_model to one of {sorted(WIDTHS)}; the width comparison is open")
+    if (self.num_layers, self.num_heads) != (3, 8):
+      raise ValueError("the accepted Stage 2 prior uses 3 layers and 8 heads")
+    if self.temperature <= 0 or not 0 < self.top_p <= 1:
+      raise ValueError("invalid nucleus settings")
+
+  @property
+  def ff_size(self) -> int:
+    return WIDTHS[self.d_model]
+
+  @classmethod
+  def from_dict(cls, d: dict) -> Stage2Cfg:
+    d = {k: v for k, v in d.items() if k != "ff_size"}
+    d["betas"] = tuple(d["betas"])
+    d["example_clips"] = tuple(d["example_clips"])
+    return cls(**d)
+
+  def to_dict(self) -> dict:
+    return asdict(self) | {"ff_size": WIDTHS.get(self.d_model)}

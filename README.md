@@ -22,6 +22,13 @@ evaluation and checkpoint publication) is implemented but has not been run on
 an accepted Stage 1 teacher. Its commands, engineering choices and the required
 uncalibrated `consolidation_weight` are recorded in
 [docs/stage15-implementation.md](docs/stage15-implementation.md).
+Stage 2 prior training (expert collection from a frozen teacher, supervised
+token training for both candidate widths, held-out and closed-loop generation
+evaluation, resume and Miniverse checkpoints with start-pose and sampler-seed
+controls) is implemented. It has been checked only mechanically, against a
+random smoke teacher. It has not been trained on an accepted Stage 1.5 teacher, and
+no width has been selected. See
+[docs/stage2-implementation.md](docs/stage2-implementation.md).
 
 ## Stage 1 quick start
 

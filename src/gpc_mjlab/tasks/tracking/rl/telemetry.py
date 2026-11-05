@@ -122,11 +122,12 @@ class CheckpointPublisher:
 
   def _publish(self, entry: dict) -> None:
     entry["attempts"] += 1
+    models = entry.get("models") or {"tracker": entry["onnx"]}
     result = self.run.checkpoint(
       entry["step"],
       entry["label"],
-      {"tracker": entry["onnx"]},
-      idempotency_key=f"{self.job_id}:tracker:{entry['step']}",
+      models,
+      idempotency_key=f"{self.job_id}:{'+'.join(models)}:{entry['step']}",
     )
     checkpoint = result.get("checkpoint", result)
     entry["checkpoint_id"] = checkpoint.get("id")

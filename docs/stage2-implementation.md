@@ -1,0 +1,231 @@
+# Stage 2 implementation record
+
+This file records how `src/gpc_mjlab` implements the Stage 2 prior contract in
+[gpc-mjlab-stage1-spec.md](gpc-mjlab-stage1-spec.md) ("Stage 2 prior:
+accepted decisions"), the engineering choices made where the specification is
+silent, and the validation evidence. Accepted values (Robo-GPC settings,
+pinned original-GPC code defaults and explicit decisions) are not repeated
+except where an implementation detail depends on them. Engineering choices
+are ours, not Robo-GPC or GPC paper values.
+
+Status: implemented and checked mechanically on a CPU orb against a random
+smoke teacher. No accepted Stage 1.5 teacher exists yet, so learned-prior
+quality, the width comparison and GPU throughput are unverified.
+
+## Package map
+
+| Module | Responsibility |
+| --- | --- |
+| `rl/prior.py` | Token packing, running observation statistics, `CodePrior` (observation MLP, causal post-LN transformer, head), nucleus sampling |
+| `tasks/tracking/rl/stage2_cfg.py` | `Stage2Cfg`: accepted values and engineering choices |
+| `tasks/tracking/rl/stage2.py` | Teacher loading, expert collection, supervised optimization, held-out and generation evaluation, native state |
+| `tasks/tracking/rl/stage2_run.py` | Run directory, Miniverse run binding, loop, checkpoints and resume |
+| `tasks/tracking/rl/stage2_export.py`, `miniverse_prior_policy.py` | Fused ONNX policy step, Miniverse bundle/controller, parity, latency and closed-loop checks |
+| `scripts/{train_stage2,evaluate_stage2,check_miniverse_stage2}.py` | Thin CLIs |
+
+Stage 2 reuses Stage 1 code read-only: `RealEnv` (MJLab simulation, sensor
+noise, physical randomization, reset perturbation, failures, timeouts,
+history with reset padding), `Tracker`/FSQ, the observation and encoder
+feature functions, kinematics, the evaluation-clip selection, embodiment
+writer and provenance/bundle-upload helpers. The only shared-file change is
+that `CheckpointPublisher` accepts a `models` mapping (Stage 1 entries
+publish exactly as before).
+
+## Teacher contract
+
+`--teacher` is a Stage 1 or Stage 1.5 `policy_state()` file, as agreed with
+the Stage 1.5 implementation: `tracker` (a `Tracker(690, 870, 27)` state
+dict with its fixed encoder/history normalizers), `iteration`, `cfg` with
+`action_clip` (5.0, checked) and, for Stage 1.5, `stage = "1.5"` with its
+initialization and stratification identities. The teacher is loaded in eval
+mode with gradients disabled, and only the prior's parameters are given to
+the optimizer. Its file sha256, stage, iteration and weight digest are
+recorded in the run binding, provenance, every native checkpoint, export
+record and bundle metadata. `eval/teacher_unchanged` compares the digest at
+every evaluation.
+
+`--teacher-status` (`smoke`, `stage1`, `stage1.5-candidate`,
+`stage1.5-accepted`) is the launcher's assertion of what the teacher is. It is
+checked against the file: a smoke file only runs as `smoke`, `stage1.5-*`
+needs `stage = "1.5"`. The code never decides that a teacher is accepted.
+A run directory refuses a different teacher on resume.
+
+## Engineering choices
+
+### Tokens, prior and sampling
+
+- Packing: token `g` is `sum_i (code[4g + i] + 3) * 7**i` (GPC-code
+  `FSQTokenization`: consecutive groups, little-endian mixed radix over level
+  indices). Unpacking uses float `Floor` arithmetic so it exports to ONNX.
+- Prior input: the newest frame of the teacher decoder's history at the same
+  state and time as the label, that is, the noisy 87-scalar sensor frame with
+  the executed previous action. The deployment graph uses the clean frame with
+  no calibration bias, as the Stage 1 export does.
+- Observation statistics: float64 mean/variance updated by EMA 0.999 from each
+  training minibatch before it is normalized (GPC-code `NormObsBase` order),
+  epsilon 1e-5, initial mean 0 and variance 1, clamp +/-5. Fixed during
+  collection, evaluation, generation and export; saved and resumed with the
+  prior.
+- Observation encoder `Linear(87, d) -> GELU -> Linear(d, d)`. Tokens of the
+  earlier groups are embedded by a biased linear layer on their one-hot
+  vectors (implemented as a column lookup), as GPC-code's token encoder.
+  Sequence `[context, token0, token1, token2]` plus learned positions
+  (`randn` initialization, as GPC-code), PyTorch default initialization
+  elsewhere, causal mask; position `k` predicts token `k`.
+- Nucleus sampling: softmax of logits / temperature, keep a token when the
+  mass ranked strictly before it is at most top-p (GPC-code rule, ties to the
+  lower index), renormalize, then invert the kept CDF in vocabulary order
+  with an explicit uniform. This has GPC's distribution but makes each draw a
+  deterministic function of the uniform, so the Miniverse controller owns and
+  reproduces the randomness. Probabilities are fp32 and the exported contract
+  declares fp32.
+- Export ranking: `TopK` over 2400 of the 2401 tokens instead of a full sort,
+  which TensorRT cannot compile. This is exact for top-p 0.9: the
+  lowest-ranked token has probability at most 1/2401, so the mass ahead of it
+  always exceeds top-p. ONNX Runtime breaks `TopK` ties by lower index, like
+  the training stable sort.
+
+### Collection and optimization
+
+- Real collection: `num_envs` MJLab environments with the Stage 1 task
+  (sensor noise, physical randomization, reset perturbation, SuperMimic
+  failures, 10 s timeout, clip completion). The teacher action is
+  `decode(encode(window), history) + N(0, 1e-4)`, clipped to +/-5, and that
+  executed action becomes the next frame's previous action. Episodes continue
+  across iterations; each iteration's 64-step buffer is discarded after its
+  pass.
+- Reset sampling: uniform over one-second bins (the uniform component of the
+  Stage 1 sampler). The frozen expert does not adapt, so no return-based
+  curriculum is used. Corpus coverage remains an open spec decision.
+- One pass of `randperm` minibatches of `batch_size`; the final partial
+  minibatch is kept (none at the defaults: 65,536 / 1,024 = 64). Loss is
+  label-smoothed cross-entropy averaged over examples and the four positions.
+  Unsmoothed CE, perplexity and per-position accuracy are logged too.
+- Single-GPU. Distributed gradient averaging is specified but not
+  implemented; the minibatch size is per rank.
+
+### Evaluation and preservation
+
+- A separate MJLab evaluation environment (Stage 1's eval clip selection:
+  half held-out validation and half training clips longer than 1 s, frame 0,
+  no reset perturbation, training physics randomization and sensor noise)
+  runs two passes under a forked RNG:
+  1. Teacher-driven without action noise: held-out `(frame, token)` pairs and
+     the prior's eval-mode cross-entropy, perplexity and accuracy per split
+     and position, plus the teacher's own success baseline.
+  2. Prior-driven generation through the frozen decoder: survival and fall
+     rate (pelvis below 0.4 m), SuperMimic reference failures, reward and
+     tracking errors against the clip while it lasts (diagnostic only: the
+     prior sees no reference), code/step agreement with the teacher's codes
+     at the visited states, generated-code statistics and per-step latency
+     at evaluation batch size.
+- Before and after each evaluation the training environment (physics,
+  randomized model fields, calibration, motion clip/frame/start, MJLab
+  episode buffer, history, previous action, episode counters), sampler, RNG,
+  prior, optimizer and teacher are digested; `eval/training_state_preserved`
+  and `preservation.jsonl` record the comparison.
+
+### Checkpoints, resume and Miniverse
+
+- Every `latest_interval` (10) iterations: `resume.pt` (prior with
+  observation statistics, AdamW state, sampler, RNG, counters, teacher
+  identity) and `checkpoints/latest.pt` (inference state). Live simulator
+  episodes are not native state; on resume they restart with fresh episode
+  ids, as in Stage 1.
+- Every `checkpoint_interval` (1000) iterations and at the final iteration:
+  numbered `checkpoints/policy_*.pt` (prior, frozen tracker, teacher identity,
+  config), an exported bundle, native/ONNX parity on 32 inputs, batch-1 ONNX
+  Runtime latency, and a native-MuJoCo closed loop that runs the bundle's own
+  `policy.py` and ONNX model for every start pose and two seeds while
+  recomputing tokens and actions with the training code. The Miniverse
+  checkpoint (model id `prior`) is published from the background ledger, with
+  idempotency key `<job>:prior:<step>`.
+- `evaluate_interval` (200) iterations; also at iteration 0 (untrained prior)
+  and at the final iteration.
+- The run stops at `--iterations` or at the 10^13-transition launcher ceiling,
+  whichever comes first. Only `--iterations` acts as a budget.
+- Miniverse bundle: one fused model, because each Miniverse model must have
+  exactly one actuator-target output. A `Start pose` switcher over the
+  held-out example clips' first frames and a `Sampler seed` switcher both
+  restart the episode. The controller seeds `numpy.random.default_rng([seed,
+  start])` per episode, draws four uniforms per step, keeps the nine past
+  observations and previous action, and reports tokens, pelvis height and
+  action RMS as step metrics.
+
+## Validation evidence (mechanics only)
+
+Hardware: CPU-only Amp orb (2 cores, 3.9 GB RAM, no GPU). Dependencies are
+the locked `uv.lock` (`uv sync --extra cpu`). Corpus: a 400-clip smoke subset
+of the pinned corpus (`dollhouserobotics/bones-seed-50hrs-dollhouse-g1@7dae6da`,
+`chunk_03.pt` sha256 `fd9605d6…ee87`, every 11th record, 384 train/16 val
+clips) converted with the `gpc-prepare-motions` functions. Teacher: a
+**random, untrained** `Tracker` with normalizers fitted on its own 32-step
+rollout and saved in the Stage 1 `policy_state()` layout with
+`stage = "smoke-random"` (sha256 `951070c5…5112`). It falls in about 1 s, so
+none of these numbers measure prior quality. They show only that each path runs
+and does what it should.
+
+| Check | Command or probe | Result |
+| --- | --- | --- |
+| Token packing | Scratch probe: asymmetric codes `[-3,-2,-1,0 / 1,2,3,-3 / 0,0,0,3 / 3,3,3,3]`, 200k random code vectors, all 2401 tokens | Tokens `[1134, 333, 2229, 2400]` equal hand-computed values; exact round trip; reversed order gives a different token |
+| Causal teacher forcing | Perturb token k, compare logits | Positions <= k change by exactly 0, later positions change; token 3 never read; observation changes all positions; generated-prefix logits equal teacher-forced logits exactly |
+| Nucleus sampling | 400k draws at temperature 1 against GPC-code's sort/cumsum rule; boundary cases; temperature 2 | 0 draws outside the nucleus (174 kept tokens), TV distance 0.0066; dominant token kept alone; 1009 kept at temperature 2 |
+| Export ranking | 800 random/peaked/flat/tied rows | TopK and sort masks equal except exact-tie rows under eager `torch.topk`; ONNX Runtime orders ties by lower index (checked), equal to training |
+| Dropout and normalization | Train/eval logits; EMA update by hand | Dropout only in training; mean `0.001 * 11`, var `0.999 + 0.001 * 1`, clamp +/-5 |
+| Optimization | `gpc-train-stage2 … --width 512 --iterations 10` then `--iterations 20` (16 envs, minibatch 64) | Label-smoothed loss 5.82 -> 3.93 at iteration 10 (ln 2401 = 7.78), 16 AdamW updates per iteration, parameter-update norm > 0 every iteration; seeded losses reproduce the scratch run exactly |
+| Width 1024/4096 | Scratch 3 iterations at `d_model=1024`, 8 envs | 3 layers, 8 heads, ff 4096, 43.9 M parameters; loss 5.64 -> 5.14; widths other than 512/1024 and an unset width are refused |
+| Frozen teacher | Probe after optimization; `eval/teacher_unchanged` | Optimizer holds exactly the prior's parameters; teacher `requires_grad` false, all teacher grads `None`, digest unchanged at every evaluation |
+| Teacher contract | Probe with a Stage 1.5-layout file (real `Stage15Cfg`, `stage = "1.5"`, init/stratification keys) | Loads; extra metadata retained; `--teacher-status` combinations accepted only when consistent; the random smoke file is refused as `stage1` and `stage1.5-accepted` |
+| Resume | Copy `resume.pt` at 10, resume to 20, reload probe | Same Miniverse run `trn_f6d7c497…f421`; loaded prior and observation statistics bitwise equal to saved; statistics updates and AdamW steps 160 -> 320, transitions 10240 -> 20480; metrics at every step 0..20; a different teacher is refused |
+| Preservation | `preservation.jsonl`; `gpc-evaluate-stage2 … --export` | Fingerprints equal at iterations 0, 5, 10, 15, 20; standalone report: all 8 shown envs with nonzero progress (lengths 8..64, frames 48..292), identical episode state after evaluation |
+| Export parity | Every checkpoint, 32 samples | 0 token and 0 FSQ-code mismatches; targets <= 6e-8, history 0 (512 and 1024) |
+| Closed loop | Bundle `policy.py` + ONNX in native MuJoCo (with the training ground plane) vs training code | 4 starts x 2 seeds, 380 steps: 0 token mismatches, action difference <= 1.4e-9; smoke-teacher falls at 0.86..1.08 s, consistent with the Miniverse test |
+| Combined, after rebasing on Stage 1.5 (`1f5481d`) and `1cb90ed` | Fresh `gpc-train-stage2 … --iterations 4`, run `trn_ac4da22c…84c9` | Seeded losses identical to the pre-rebase run; preservation 1 at 0, 2, 4; checkpoint 4 published ready |
+| Miniverse | Strict `bundle validate`; publication ledger; `gpc-check-miniverse-stage2` | No errors or warnings (512 and 1024); checkpoints 10 and 20 ready (`brv_ffc5f7e8…`, `brv_b53c5759…`), published model sha256 equal to the local export; test passed on the exact step-20 revision (session bundle digest equal to the checkpoint's): 8 start/seed rollouts of 2 s, seeds change the sampled actuation, smoke teacher falls at 0.9..1.1 s |
+| Telemetry | `metrics.jsonl` flush counters | 0 flush failures; one flush per 22.7 s on average (20 s flusher, also during evaluation and export) |
+| Latency | Batch-1 ONNX Runtime, orb CPU | 10.5..11.6 ms per step at 512, 32 ms at 1024 (not the deployment hardware) |
+
+The scratch probes were run from `/tmp` and are not committed. Before the
+`1cb90ed` ground-plane fix was adopted here, the native closed loop free-fell
+in 0.28 s; the earlier smoke run's closed-loop records predate the fix.
+
+## Launch commands (not yet run)
+
+Run on the GPU host at the commit that contains this file, after an accepted
+Stage 1.5 checkpoint exists. Use a matched pair for the width comparison:
+same teacher, corpus, seed, eval seed and iteration budget.
+
+```bash
+uv sync --extra cu130
+TEACHER=runs/<stage15-job>/checkpoints/policy_<N>.pt
+for W in 512 1024; do
+  uv run gpc-train-stage2 --motions data/motions --teacher $TEACHER \
+    --teacher-status stage1.5-accepted --width $W \
+    --run-dir runs/stage2-w$W --iterations <BUDGET>
+  uv run gpc-evaluate-stage2 --motions data/motions --run-dir runs/stage2-w$W \
+    --teacher $TEACHER --report runs/stage2-w$W/eval_report.json \
+    --export runs/stage2-w$W/local_export
+done
+uv run gpc-check-miniverse-stage2 BUNDLE@REVISION --starts 6 --seeds 2 \
+  --report runs/stage2-w512/check.json
+```
+
+Before that, a Stage 1 tracker can exercise the full pipeline on the GPU with
+`--teacher-status stage1`; that is not the accepted teacher.
+
+## Not yet verified
+
+- Any learned-prior quality: held-out token loss, closed-loop generation,
+  recovery and the width comparison need an accepted Stage 1.5 teacher and
+  GPU runs at the specified 1024 environments and 1024-example minibatches.
+- CUDA execution, GPU throughput and memory, and CUDA resume (RNG states are
+  moved to the CPU before restoring, as Stage 1 does since `af1e875`).
+- Inference latency on the intended deployment hardware.
+
+## Remaining decisions
+
+- Finite quick-validation and full budgets, numeric acceptance gates and the
+  width selection after the matched comparison, including deployment-hardware
+  latency.
+- Expert-collection corpus coverage, filtering and reset sampling.
+- Multi-GPU data parallelism (not implemented).
