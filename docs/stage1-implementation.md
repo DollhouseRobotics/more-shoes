@@ -264,3 +264,87 @@ Acceptance gates, measured on the validation run unless stated:
 8. Published checkpoint: `gpc-check-miniverse` passes on the final checkpoint
    revision and its switcher references survive longer than the untrained
    baseline (about 1 s).
+
+## Validation results
+
+The validation run stopped at iteration 2000, once every gate passed. That
+is 5,189 vector steps, about 21 M real environment steps, at 2.05 s per
+iteration and 26.6 k environment steps/s on one RTX 5090. It used 2.54
+rental hours at $0.7407/h, about $1.88 of the $30 budget. Instance 59173213 was
+then destroyed.
+
+| Item | Value |
+| --- | --- |
+| Miniverse run | [trn_24fe8390c5494dad81b9cb2b60bbfe3c](https://miniverse.bot/training/trn_24fe8390c5494dad81b9cb2b60bbfe3c), private, organization `org_c31f7a5821b2428f9c242705f8962699`, status completed |
+| Source bundle | `gpc-mjlab-stage1-stage1-val-5090@brv_d3c143183a5a498f9c1d307bcd4be566` |
+| Checkpoint 1000 | `tck_f023ee30c599438f9aaf902479c6e576`, `training-trn_24fe8390c5494dad81b9cb2b60bbfe3c@brv_cb913ee17540464faac08a1ef62c448c`, ready |
+| Checkpoint 2000 | `tck_c6118ebb4eef4182bb720dbe5f31217d`, `training-trn_24fe8390c5494dad81b9cb2b60bbfe3c@brv_d9ec4bc33ad8428384123206a1b67f44`, ready; ONNX sha256 `12ba6f06…a15088a4` |
+| Code | Launched at 3e9d513 (recorded in run provenance). Resumed at iteration 1500 on host branch `val-5090` f78d80e = 3e9d513 + cherry-picks of 1cb90ed (closed-loop check floor) and af1e875 (CUDA resume RNG); see `restarts.log` |
+| Dependencies | mjlab 1.6.0, mujoco/mujoco-warp 3.16.0, torch 2.14.1+cu130, miniverse-sdk 0.7.1, onnxruntime 1.31.1; `uv.lock` sha256 `7a4edee4…` |
+| Data and robot | Corpus revision 7dae6da0 (22,965 train / 1,190 validation clips), `g1_body25_head2` at robots 3e5fc3bd, MJCF sha256 `f90cf185…` |
+| Seeds | train 1, eval 12345 |
+
+Measured gates. Initial values are from iteration 0, after the 64-step fill:
+
+1. Mechanics: `progress/vector_steps = 64` at the first update and no
+   non-finite metric anywhere. The first CUDA resume failed: `torch.load`
+   moved the RNG ByteTensors to the GPU. After af1e875 the run resumed with
+   `[resume] iteration 1500, replay 3814` and kept the same Miniverse run.
+2. Telemetry: a background flush ran every 20 s (53 flushes in 24 min after
+   resume) with zero flush failures. Metric lines are about 20 s apart. Gaps
+   of 49–66 s occur only at evaluation and checkpoint iterations. Those gaps
+   are between metric lines; the flush thread ran through them.
+3. Checkpoints: both are ready. Checkpoint 2000 parity: largest target
+   difference 1.4e-6, largest action difference 3.8e-6, zero FSQ code
+   mismatches. Closed loop: all 6 switcher clips tracked to clip end, with
+   the exported action within 2.6e-6 of the training code.
+4. Preservation: `eval/training_state_preserved = 1` at all 9 evaluations
+   (iterations 0–2000). The `gpc-evaluate-stage1` report at iteration 2000
+   shows fingerprints equal and episodes equal, with 99.6% of envs at
+   nonzero progress. Training episode length was 4.02/4.25/4.23 s at
+   iterations 1240/1250/1260 and 4.29/4.24/3.99 s at 1990/2000/2010, with
+   no drop around evaluations. The dip to 0.19 s at 1510 is the deliberate
+   live-episode restart on resume.
+5. World model, held-out pelvis position error: 1 step 0.0125 → 0.00073 m
+   (−94%), 8 steps 0.093 → 0.0033 m (−96%), 32 steps 0.026 m. Reward
+   absolute error at 8 steps: 0.033.
+6. Real tracking:
+   - Validation normalized return: 0.083 → 0.685 (+0.60).
+   - Validation success: 0 → 100%; validation episode length 0.74 → 5.30 s.
+   - Training-clip evaluation success: 99.6%.
+   - Training episode length: 0.55 → 4.24 s (7.7×).
+   - Failure share of finished episodes: 0.80 → 0.021.
+7. FSQ and actuators:
+   - Encoder gradient norm stayed between 1.5e-4 and 0.47, always nonzero.
+   - Levels used: 7.0 of 7 at the end (minimum 2.4 early in training).
+   - Unique code fraction 0.994; tanh saturation at most 0.487 (0.038 at
+     the end).
+   - Actuator saturation at most 0.0016; action clip fraction 7e-5.
+8. Published checkpoint: `gpc-check-miniverse` on checkpoint 2000 passed in
+   one attempt. All 6 references ran 3 s with no fall, minimum pelvis
+   height 0.73–0.78 m, against an untrained-policy survival of about 1 s.
+
+Observed limitation, not a gate: a scratch standing probe ran checkpoints
+1000 and 2000 in native MuJoCo on the exported embodiment, with a ground
+plane and no noise. Each run held one quiet pose from five validation clips
+for 10 s, measured after a 1 s settle.
+
+- Checkpoint 2000: none of the five poses fell. Joint error 0.09–0.11 rad
+  (0.38 rad on one pose). Action RMS 0.88–1.10. Step-to-step action change
+  RMS 0.027–0.069, compared with about 0.215 on training motions.
+- Drift: the robot shuffles instead of standing still. The pelvis drifts
+  0.43–0.60 m and the feet move up to 0.49–0.78 m. At checkpoint 1000 the
+  feet moved 0.17–0.28 m.
+- Jitter: on two poses the remaining action variation is small (temporal
+  std about 0.03) but mostly above 5 Hz.
+
+Static references are rare in the corpus, and Stage 1 tracking is anchor
+relative, so position drift is penalized only through the anchor terms. The
+full run and later stages should check standing in place explicitly.
+
+Evidence (outside Git):
+- In the orb at `runs/stage1-val-5090-evidence/`: metrics, checkpoint
+  ledger, preservation files and report, Miniverse check, exports, native
+  policy checkpoints, iteration-2000 `resume.pt`, standing probe outputs,
+  GPU log and the training log with solver warnings filtered out.
+- On Miniverse: the durable metric spool and both checkpoints.
