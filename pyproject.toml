@@ -25,6 +25,9 @@ gpc-prepare-motions = "gpc_mjlab.scripts.prepare_motions:main"
 gpc-train-stage1 = "gpc_mjlab.scripts.train_stage1:main"
 gpc-evaluate-stage1 = "gpc_mjlab.scripts.evaluate_stage1:main"
 gpc-check-miniverse = "gpc_mjlab.scripts.check_miniverse:main"
+gpc-stratify-stage15 = "gpc_mjlab.scripts.stratify_stage15:main"
+gpc-train-stage15 = "gpc_mjlab.scripts.train_stage15:main"
+gpc-evaluate-stage15 = "gpc_mjlab.scripts.evaluate_stage15:main"
 
 [project.entry-points."mjlab.tasks"]
 gpc_mjlab = "gpc_mjlab.tasks"

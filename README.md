@@ -17,7 +17,11 @@ accepted decisions and unresolved details recorded separately.
 Stage 1 tracker training is implemented in `src/gpc_mjlab`. Implementation
 choices that the specification leaves open, and the validation evidence, are
 recorded in [docs/stage1-implementation.md](docs/stage1-implementation.md).
-Stage 1.5 and Stage 2 are not implemented yet.
+Stage 1.5 refinement code (stratification, acquisition/consolidation training,
+evaluation and checkpoint publication) is implemented but has not been run on
+an accepted Stage 1 teacher. Its commands, engineering choices and the required
+uncalibrated `consolidation_weight` are recorded in
+[docs/stage15-implementation.md](docs/stage15-implementation.md).
 
 ## Stage 1 quick start
 

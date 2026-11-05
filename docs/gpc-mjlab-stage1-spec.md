@@ -797,6 +797,13 @@ handling; environment rounding and optimization batch allocation; numeric
 consolidation weight; stage-specific learning rates, budget, replay and
 optimizer-state transition; and any later adaptive PACE or STAR experiment.
 
+The Stage 1.5 implementation's engineering resolution of partial clips, empty
+sets, role rounding and batch allocation, the replay/optimizer/learning-rate
+transition and checkpoint identity is recorded, not as paper values, in
+[stage15-implementation.md](stage15-implementation.md). The consolidation
+weight, budget and acceptance gates remain uncalibrated and must be set
+explicitly for each run.
+
 ## Stage 2 prior: accepted decisions
 
 ### Representation and source precedence

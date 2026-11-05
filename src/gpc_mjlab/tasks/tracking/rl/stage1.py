@@ -336,7 +336,7 @@ class Stage1Trainer:
     ret = ret + (gamma**H) * survival * value_h
     loss = -ret.mean() / H
     self.opt_actor.zero_grad(set_to_none=True)
-    loss.backward()
+    self.backward_actor(loss)
     enc_gn = _grad_norm(self.tracker.encoder.parameters())
     dec_gn = _grad_norm(self.tracker.decoder.parameters())
     gn = torch.nn.utils.clip_grad_norm_(self.tracker.parameters(), cfg.grad_clip_norm)
@@ -356,6 +356,10 @@ class Stage1Trainer:
       }
     )
     return torch.stack(feats), torch.stack(rewards), torch.stack(dones), torch.stack(valids)
+
+  def backward_actor(self, loss: torch.Tensor) -> None:
+    """Backpropagate the actor objective; Stage 1.5 adds its consolidation term here."""
+    loss.backward()
 
   def fit_critic(self, feats, rewards, dones, valids) -> None:
     cfg = self.cfg
