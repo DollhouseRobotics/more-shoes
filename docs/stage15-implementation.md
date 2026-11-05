@@ -226,3 +226,16 @@ inherited imagined step under Stage 1.5, stratification wall time on the full
 corpus, any learning effect of acquisition or consolidation, the
 consolidation weight, and the published checkpoint's behavior with a trained
 teacher.
+
+## Full-corpus Stage 1.5 run (launched 2026-11-05)
+
+| Item | Value |
+| --- | --- |
+| Host | Vast.ai instance 59197940, one RTX 5090, $0.749/h |
+| Code | 03fde1a (clean) |
+| Stage 1 initialization | Contact-fix run `runs/stage1-full-union-contact`, stopped at iteration 8000; `resume.pt` at 8000 frozen to `stage1_init.pt` (sha256 `4be46785…`). Its tracker is published checkpoint 8000 (`tck_ab935370…`, `brv_3d6690f7…`) |
+| Stratification | `gpc-stratify-stage15 --motions /root/data/motions --stage1 runs/stage1-full-union-contact/resume.pt --out runs/stage15-strat-contact-8000 --envs 4096`, 980 s. 32,878 clips (66.1 h): train 29,965 mastered (60.58 h) / 1,198 challenging (2.03 h), val 1,650 / 65 (3.40 h / 0.10 h). Manifest sha256 `9b28030e…`. Challenging share is highest in g1-getups (77%), advanced stunts (49%) and bones-floor (11%, 1.70 h) |
+| Command | `gpc-train-stage15 --motions /root/data/motions --stratification runs/stage15-strat-contact-8000/stratification.json --run-dir runs/stage15-contact-8000-con1 --iterations 50000 --set consolidation_weight=1.0` |
+| Miniverse | Run [trn_1a1a6b9328ac4517a00b248454c4cf43](https://miniverse.bot/training/trn_1a1a6b9328ac4517a00b248454c4cf43), source bundle `gpc-mjlab-stage15-stage15-contact-8000-con1@brv_87874da635ba4429b2e6a7f4d0d96e44`; roles 3,277 acquisition / 819 consolidation envs |
+| Consolidation weight | 1.0, provisional, not calibrated. Over iterations 80–150 the weighted consolidation gradient norm was 3.4–5.0 against an acquisition gradient norm of 2.1–7.7 (Stage 1's actor gradient norm was about 2.0), so neither term dominated. 50,000 iterations is an upper bound, not a validated budget |
+| Baseline (iteration 0, matched seeds) | Completion: train challenging 0.094, val challenging 0.078, mastered 1.0 on both splits |
