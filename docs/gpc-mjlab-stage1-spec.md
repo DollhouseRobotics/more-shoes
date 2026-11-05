@@ -314,12 +314,13 @@ the world-model section below.
 | Global anchor orientation | 0.5 | 0.4 rad | Squared rotation-angle error against the original global reference |
 | Action smoothness | -0.1 | Not applicable | Squared Euclidean norm of current minus previous normalized action |
 | Joint limits | -2.0 | Not applicable | Sum over joints of max(0, q - upper bound) + max(0, lower bound - q) |
+| Foot slip | -0.1 | Not applicable | Sum over both ankle_roll_link origins of squared horizontal speed while the origin is below 0.05 m (Extreme-RGMT weight; see below) |
 
 For each tracking term, apply the exponential after reducing the squared
 error: reward = weight times exp(-error / scale squared). Do not average
 per-body exponentials instead. Orientation error is the magnitude of the
 relative rotation's logarithm, not a difference between quaternion components.
-The two regularizers are weighted penalties, not exponential rewards.
+The three regularizers are weighted penalties, not exponential rewards.
 
 The paper labels the two global terms as root position and orientation. Using
 their coefficients on the previously selected BeyondMimic torso anchor is an
@@ -337,9 +338,23 @@ times its width, following MJLab's G1 default, and apply the selected -2
 penalty outside that interval. Physical hard limits remain unchanged. The
 0.9 factor is an explicit implementation choice, not stated in SuperMimic.
 
-Remove contact/self-collision reward penalties. Do not add energy, torque,
-foot-slip or alive terms to this selected reward. Physical contact and joint
-constraints remain enabled; removing a reward penalty does not remove them.
+Remove contact/self-collision reward penalties. Do not add energy, torque or
+alive terms to this selected reward. Physical contact and joint constraints
+remain enabled; removing a reward penalty does not remove them.
+
+Decision (2026-11-05, after the full union run drifted 0.86 m in the 10 s
+standing evaluation at checkpoint 6000): add a foot-slip penalty with
+Extreme-RGMT Table I's weight -0.1 (arXiv:2607.20110, p. 6). The paper gives
+no formula, so use MJLab's velocity-task `feet_slip` form: the sum over the
+two `ankle_roll_link` origins of squared world-frame horizontal speed while in
+contact. Because imagined states have no contact sensor, contact is kinematic:
+link-origin height below 0.05 m. A flat grounded foot puts that origin at
+0.040 m; on 233k reference frames from 300 union clips, frames below 0.05 m
+have median foot speed 0.002 m/s and 90th percentile 0.04 m/s, so faithful
+tracking is almost unpenalized. The contact indicator carries no gradient; the
+speed does. Extreme-RGMT multiplies all of its terms by the same control dt,
+so the -0.1 weight relative to its 1.0 tracking weights carries over unchanged
+to our dt-free sum. The term is a penalty, so the 5-per-step maximum stays.
 SuperMimic explains the collision-penalty removal as eliminating a stochastic
 action-noise exploit that has no payoff in deterministic imagined rollouts; it
 does not explain the reduction of joint-limit weight from -10 to -2.
