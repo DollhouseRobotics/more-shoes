@@ -98,8 +98,10 @@ def load_dataset(key: str, source: Path, download: bool) -> tuple[dict, list[dic
         file=r.get("outputShard") or f"chunk_{r['shard']:02d}.pt",
         outputIndex=r["outputIndex"],
         frames=r["frames"],
-        sourceName=r["sourceName"],
-        sourceIndex=r["sourceIndex"],
+        # The advanced set's CSV-converted clips have no source shard entry;
+        # their packed name is the filename.
+        sourceName=r.get("sourceName") or f"{name}.motion",
+        sourceIndex=r.get("sourceIndex", -1),
         description=r.get("description", ""),
       )
     )
