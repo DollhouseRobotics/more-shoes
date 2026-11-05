@@ -129,13 +129,19 @@ A run directory refuses a different teacher on resume.
 
 - Every `latest_interval` (10) iterations: `resume.pt` (prior with
   observation statistics, AdamW state, sampler, RNG, counters, teacher
-  identity) and `checkpoints/latest.pt` (inference state). Live simulator
-  episodes are not native state; on resume they restart with fresh episode
-  ids, as in Stage 1.
+  identity) and `checkpoints/latest.pt` (inference state). The latest policy
+  is exported, parity/closed-loop checked and published to Miniverse at that
+  same step, even when no numbered checkpoint is due. Each export and ledger
+  entry keeps its step-specific model and native SHA256; the native latest
+  file itself is overwritten at the next latest save. Live simulator episodes
+  are not native state; on resume they restart with fresh episode ids, as in
+  Stage 1.
 - Every `checkpoint_interval` (1000) iterations and at the final iteration:
-  numbered `checkpoints/policy_*.pt` (prior, frozen tracker, teacher identity,
-  config), an exported bundle, native/ONNX parity on 32 inputs, batch-1 ONNX
-  Runtime latency, and a native-MuJoCo closed loop that runs the bundle's own
+  retain a numbered `checkpoints/policy_*.pt` (prior, frozen tracker, teacher
+  identity, config). Latest-only and numbered policy saves share one export
+  and publication path, so coincident boundaries publish once per step. Each
+  has an exported bundle, native/ONNX parity on 32 inputs, batch-1 ONNX Runtime
+  latency, and a native-MuJoCo closed loop that runs the bundle's own
   `policy.py` and ONNX model for every start pose and two seeds while
   recomputing tokens and actions with the training code. The Miniverse
   checkpoint (model id `prior`) is published from the background ledger, with
@@ -188,6 +194,55 @@ and does what it should.
 The scratch probes were run from `/tmp` and are not committed. Before the
 `1cb90ed` ground-plane fix was adopted here, the native closed loop free-fell
 in 0.28 s; the earlier smoke run's closed-loop records predate the fix.
+
+### Latest-checkpoint publication regression
+
+Integration inspection found that `82dfdd8` saved latest inference checkpoints
+every 10 iterations but published only numbered/final checkpoints. This
+violated the requirement to publish every saved policy checkpoint. The loop
+now exports and publishes on the union of latest and numbered boundaries,
+once per step, while retaining numbered native files only at the selected
+numbered/final boundaries.
+
+This was reproduced and rerun through the real CPU MJLab CLI and Miniverse
+service, using eight non-mirrored shard-3 motions from the pinned corpus, four
+per split. The source shard passed its published SHA256 check. The teacher
+was explicitly labeled `smoke-random`, initialized with seed 246 and default
+normalizers, not a trained tracker. Both runs used identical data, teacher,
+seeds and configuration; only the code and run directory differed.
+
+- Before, run `trn_e723d35a7851472e87383248718990e1`: two iterations with
+  latest interval 1 and numbered interval 3 produced only a ready step-2
+  checkpoint. The intermediate step-1 latest policy was missing from Miniverse.
+- After, run `trn_eb835a69e36d4b058026203b3f37c1ac`: the same two iterations
+  produced ready checkpoints at steps 1 and 2. There was no numbered native
+  file at 1, and the final step-2 numbered state matched the latest state.
+- Resume to 3 reused that Miniverse run and added exactly one ready step-3
+  checkpoint at the coincident latest/numbered/final boundary. An additional
+  resume at the already-completed stop added no checkpoint. Earlier export
+  files retained their hashes; all three server model hashes matched local
+  exports and ledger hashes. The native numbered files were only steps 2 and 3.
+- All evaluation preservation fingerprints matched. Each export had zero
+  token/code mismatches; maximum target error was 2.98e-8 across the three
+  checkpoints. The CPU native closed loops also ran for each export. Both
+  smoke runs were marked completed after inspection.
+
+Executed corrected-run command, repeated with stop values 2, 3 and 3:
+
+```bash
+OMP_NUM_THREADS=2 MKL_NUM_THREADS=2 GPC_DEVICE=cpu .venv/bin/gpc-train-stage2 \
+  --motions /tmp/gpc-stage2-publication/motions \
+  --teacher /tmp/gpc-stage2-publication/teacher.pt --teacher-status smoke \
+  --width 512 --run-dir /tmp/gpc-stage2-publication/after --iterations 2 \
+  --set num_envs=2 batch_size=4 rollout_steps=2 eval_envs=2 eval_steps=8 \
+    eval_interval=20 latest_interval=1 checkpoint_interval=3 demo_seeds=2
+```
+
+The before run used the same command at `82dfdd8`, with run directory `before`
+and stop 2. The short collection/evaluation settings exercise publication
+mechanics, not learned-prior quality. The correction means each latest save
+now pays export/parity/closed-loop cost as required; GPU throughput and this
+additional checkpoint overhead remain to be measured before full training.
 
 ## Launch commands (not yet run)
 

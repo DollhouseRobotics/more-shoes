@@ -4,11 +4,11 @@ The run directory is the durable identity of one prior-training job, laid out
 like Stage 1's: ``miniverse.json`` (run binding, teacher identity),
 ``miniverse-spool``, ``metrics.jsonl``, ``preservation.jsonl``,
 ``resume.pt`` (resumable state, every ``latest_interval`` iterations),
-``checkpoints/latest.pt`` (latest inference state, same cadence),
-``checkpoints/policy_*.pt`` and ``exports/iter_*`` (numbered checkpoints,
-each exported, checked and published) and ``checkpoints.json`` (publication
-ledger). Restarting with the same directory and teacher resumes the same
-Miniverse run; a different teacher is refused.
+``checkpoints/latest.pt`` (latest inference state, same cadence), and
+``checkpoints/policy_*.pt`` (numbered retention). Every saved inference step
+has its own ``exports/iter_*`` bundle and ``checkpoints.json`` publication
+entry, including latest-only saves. Restarting with the same directory and
+teacher resumes the same Miniverse run; a different teacher is refused.
 """
 
 from __future__ import annotations
@@ -151,9 +151,10 @@ class Stage2Run:
     self._save(self.trainer.resumable_state(), self.run_dir / "resume.pt")
     self._save(self.trainer.policy_state(), self.run_dir / "checkpoints" / "latest.pt")
 
-  def policy_checkpoint(self) -> dict:
+  def policy_checkpoint(self, *, numbered: bool = True) -> dict:
     t, it = self.trainer, self.trainer.iteration
-    native = self.run_dir / "checkpoints" / f"policy_{it:07d}.pt"
+    filename = f"policy_{it:07d}.pt" if numbered else "latest.pt"
+    native = self.run_dir / "checkpoints" / filename
     self._save(t.policy_state(), native)
     graph = self._graph()
     out = self.run_dir / "exports" / f"iter_{it:07d}"
@@ -247,9 +248,11 @@ class Stage2Run:
         )
       if it % cfg.eval_interval == 0 or it == stop:
         self.evaluate()
-      if it % cfg.checkpoint_interval == 0 or it == stop:
-        self.log(self.policy_checkpoint(), it)
-      if it % cfg.latest_interval == 0 or it == stop:
+      numbered = it % cfg.checkpoint_interval == 0 or it == stop
+      latest = it % cfg.latest_interval == 0 or it == stop
+      if numbered or latest:
+        self.log(self.policy_checkpoint(numbered=numbered), it)
+      if latest:
         self.save_latest()
     self.publisher.wait(3600)
     self.log(self.publisher.summary(), t.iteration)
