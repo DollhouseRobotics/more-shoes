@@ -170,11 +170,11 @@ TRACKED_BODIES: tuple[str, ...] = (
 FOOT_GEOMS = r"^(left|right)_foot[1-7]_collision$"
 NOMINAL_FOOT_FRICTION = 0.6  # MJLab G1 default; training randomizes it.
 
-# Ground-contact restitution target 0.5 mapped to the MuJoCo foot-contact
-# reference damping ratio by `restitution.py` in this package; see
-# docs/stage1-implementation.md for the measured impact response.
+# MuJoCo's default, critically damped foot-ground contact. The earlier
+# restitution-0.5 mapping (damping ratio 0.2764) made standing feet chatter
+# and slide; see the spec's randomization section.
 FOOT_SOLREF_TIMECONST = 0.02
-FOOT_SOLREF_DAMPRATIO = 0.2764  # restitution 0.5 at 1 m/s impact
+FOOT_SOLREF_DAMPRATIO = 1.0
 
 
 def mjcf_path() -> Path:

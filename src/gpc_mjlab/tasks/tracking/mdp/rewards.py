@@ -1,5 +1,4 @@
-"""SuperMimic Table A.2 tracking reward with BeyondMimic body-pose alignment,
-plus the Extreme-RGMT foot-slip penalty (weight -0.1, MJLab feet_slip form).
+"""SuperMimic Table A.2 tracking reward with BeyondMimic body-pose alignment.
 
 Per-step weighted sum without a control-dt multiplier; maximum unpenalized
 value 5. Used identically for simulator transitions, replay and imagination.
@@ -10,16 +9,10 @@ from __future__ import annotations
 
 import torch
 
-from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 from gpc_mjlab.tasks.tracking.mdp.observations import local_state
 
 ANCHOR = 1
-FEET = tuple(G1.TRACKED_BODIES.index(n) for n in ("left_ankle_roll_link", "right_ankle_roll_link"))
-# A flat foot on the ground puts the ankle_roll_link origin at 0.040 m; 1 cm
-# above that counts as contact. Kinematic contact, because imagined states
-# have no contact sensor.
-FOOT_CONTACT_Z = 0.05
 MAX_REWARD = 5.0
 TERMS = (
   "body_pos",
@@ -30,7 +23,6 @@ TERMS = (
   "anchor_ori",
   "action_rate",
   "joint_limit",
-  "foot_slip",
 )
 
 
@@ -70,9 +62,6 @@ def tracking_reward(
   e_aori = K.quat_angle_sq(robot.quat[..., ANCHOR, :], ref.quat[..., ANCHOR, :])
   rate = ((action - prev_action) ** 2).sum(-1)
   limit = (torch.relu(joint_pos - soft_upper) + torch.relu(soft_lower - joint_pos)).sum(-1)
-  # MJLab feet_slip: squared horizontal foot speed while in contact.
-  contact = (robot.pos[..., FEET, 2] < FOOT_CONTACT_Z).float()
-  slip_sq = (robot.lin_vel[..., FEET, :2] ** 2).sum(-1)
   out = {
     "body_pos": 1.0 * torch.exp(-e_pos / 0.3**2),
     "body_ori": 1.0 * torch.exp(-e_ori / 0.4**2),
@@ -82,7 +71,6 @@ def tracking_reward(
     "anchor_ori": 0.5 * torch.exp(-e_aori / 0.4**2),
     "action_rate": -0.1 * rate,
     "joint_limit": -2.0 * limit,
-    "foot_slip": -0.1 * (slip_sq * contact).sum(-1),
   }
   out["total"] = sum(out[k] for k in TERMS)
   out["err_body_pos_m"] = torch.sqrt(((pos - robot.pos) ** 2).sum(-1)).mean(-1)
@@ -90,9 +78,6 @@ def tracking_reward(
   out["err_body_lin_vel"] = torch.sqrt(((ref.lin_vel - robot.lin_vel) ** 2).sum(-1)).mean(-1)
   out["err_anchor_pos_m"] = torch.sqrt(e_apos)
   out["err_anchor_ori_rad"] = torch.sqrt(e_aori)
-  out["foot_contact_fraction"] = contact.mean(-1)
-  slip = slip_sq.detach().sqrt() * contact
-  out["foot_slip_speed"] = slip.sum(-1) / contact.sum(-1).clamp_min(1)
   return out
 
 

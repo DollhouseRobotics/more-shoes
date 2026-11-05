@@ -13,7 +13,6 @@ paper values.
 | Module | Responsibility |
 | --- | --- |
 | `asset_zoo/robots/dollhouse_g1/dollhouse_g1_constants.py` | Pinned canonical asset, joint/action order, BeyondMimic actuation, default pose, tracked bodies, foot contact |
-| `asset_zoo/robots/dollhouse_g1/restitution.py` | Foot-ground restitution calibration |
 | `tasks/tracking/tracking_env_cfg.py`, `config/dollhouse_g1/` | MJLab environment composition and task registration |
 | `tasks/tracking/mdp/kinematics.py` | Differentiable FK and link-origin velocities over the 67-scalar state |
 | `tasks/tracking/mdp/{observations,rewards,commands,events,motion_library}.py` | Actor/encoder/critic features, reward and failure, motion clock and return sampler, physical randomization, reference library |
@@ -64,16 +63,11 @@ canonical shapes and contact bits; non-foot collision geoms use condim 1 and
 foot capsules condim 3 with priority 1 (MJLab G1 convention), nominal friction
 0.6 (randomized during training).
 
-Restitution 0.5 (spec decision): MuJoCo has no restitution coefficient, so the
-foot capsules' contact `solref` damping ratio is calibrated by
-`restitution.py`. A single foot (canonical capsules and inertia, training
-integrator/timestep/solver) is dropped flat at 1 m/s with gravity off and the
-rebound/impact normal-velocity ratio is bisected to 0.5 at time constant 0.02
-s. Result: damping ratio 0.2764. The soft contact makes the response speed
-dependent: measured restitution 0.39 at 0.25 m/s, 0.32 at 0.5 m/s, 0.50 at
-1 m/s, 0.61 at 2 m/s and 0.64 at 3 m/s; MuJoCo's default solref gives 0.12 at
-1 m/s. The robot/ground combination uses the foot geom's solref through its
-higher priority. This is an engineering mapping, not PhysX semantics.
+Foot contact: the foot capsules use MuJoCo's default critically damped
+`solref` (time constant 0.02 s, damping ratio 1), applied to the robot/ground
+pair through their higher priority. Runs before 2026-11-05 17:xx UTC used a
+restitution-0.5 mapping (damping ratio 0.2764), which the spec now rejects
+because it made standing feet slide.
 
 Solver: dt 0.005 s, decimation 4 (50 Hz policy), implicitfast integrator,
 pyramidal cone, 10 solver and 20 line-search iterations (MJLab tracking

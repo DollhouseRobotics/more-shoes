@@ -314,13 +314,12 @@ the world-model section below.
 | Global anchor orientation | 0.5 | 0.4 rad | Squared rotation-angle error against the original global reference |
 | Action smoothness | -0.1 | Not applicable | Squared Euclidean norm of current minus previous normalized action |
 | Joint limits | -2.0 | Not applicable | Sum over joints of max(0, q - upper bound) + max(0, lower bound - q) |
-| Foot slip | -0.1 | Not applicable | Sum over both ankle_roll_link origins of squared horizontal speed while the origin is below 0.05 m (Extreme-RGMT weight; see below) |
 
 For each tracking term, apply the exponential after reducing the squared
 error: reward = weight times exp(-error / scale squared). Do not average
 per-body exponentials instead. Orientation error is the magnitude of the
 relative rotation's logarithm, not a difference between quaternion components.
-The three regularizers are weighted penalties, not exponential rewards.
+The two regularizers are weighted penalties, not exponential rewards.
 
 The paper labels the two global terms as root position and orientation. Using
 their coefficients on the previously selected BeyondMimic torso anchor is an
@@ -342,19 +341,10 @@ Remove contact/self-collision reward penalties. Do not add energy, torque or
 alive terms to this selected reward. Physical contact and joint constraints
 remain enabled; removing a reward penalty does not remove them.
 
-Decision (2026-11-05, after the full union run drifted 0.86 m in the 10 s
-standing evaluation at checkpoint 6000): add a foot-slip penalty with
-Extreme-RGMT Table I's weight -0.1 (arXiv:2607.20110, p. 6). The paper gives
-no formula, so use MJLab's velocity-task `feet_slip` form: the sum over the
-two `ankle_roll_link` origins of squared world-frame horizontal speed while in
-contact. Because imagined states have no contact sensor, contact is kinematic:
-link-origin height below 0.05 m. A flat grounded foot puts that origin at
-0.040 m; on 233k reference frames from 300 union clips, frames below 0.05 m
-have median foot speed 0.002 m/s and 90th percentile 0.04 m/s, so faithful
-tracking is almost unpenalized. The contact indicator carries no gradient; the
-speed does. Extreme-RGMT multiplies all of its terms by the same control dt,
-so the -0.1 weight relative to its 1.0 tracking weights carries over unchanged
-to our dt-free sum. The term is a penalty, so the 5-per-step maximum stays.
+Decision (2026-11-05): an Extreme-RGMT foot-slip penalty (weight -0.1) was
+added after the full union run drifted in the standing evaluation, then
+removed once the drift was traced to underdamped foot contact (see
+Restitution below). Do not add a foot-slip term.
 SuperMimic explains the collision-penalty removal as eliminating a stochastic
 action-noise exploit that has no payoff in deterministic imagined rollouts; it
 does not explain the reduction of joint-limit weight from -10 to -2.
@@ -571,7 +561,7 @@ corruption.
 | Torso/base COM offset, x | Uniform [-0.025, 0.025] m | SM Table A.3, Decision |
 | Torso/base COM offset, y | Uniform [-0.05, 0.05] m | SM Table A.3, Decision |
 | Torso/base COM offset, z | Uniform [-0.05, 0.05] m | SM Table A.3, Decision |
-| Restitution | Fixed physical target 0.5, not a randomized range; calibrate its MuJoCo mapping | Decision selecting BM-code's upper endpoint |
+| Restitution | Not targeted; MuJoCo's default critically damped foot contact (solref time constant 0.02 s, damping ratio 1) | Decision 2026-11-05, replacing the earlier fixed target 0.5 |
 | Added base mass | Additive offset in [-3, 6] kg; not a total mass or a multiplier | ER Table II, Decision |
 | Motor-strength scale | [0.8, 1.2] | ER Table II, Decision |
 | PD-gain scale | [0.8, 1.2] | ER Table II, Decision |
@@ -613,12 +603,18 @@ and imagination must use the matching context. Do not introduce hidden
 parameter changes within a modeled trajectory. Adding these randomizers is
 an adaptation beyond SuperMimic's published three-parameter-group recipe.
 
-BeyondMimic's original restitution is a PhysX material coefficient. MJLab's
-MuJoCo contact parameters are not a drop-in coefficient with identical
-semantics. The parameter mapping, contact scope and robot/ground combination
-rule must be specified and checked against measured impact response before
-claiming the fixed target of 0.5 is implemented. Do not silently ignore this
-target or copy 0.5 into an unrelated contact parameter such as `solref`.
+BeyondMimic's original restitution is a PhysX material coefficient with no
+MuJoCo equivalent. The earlier decision mapped a fixed target of 0.5 onto the
+foot contacts' `solref` damping ratio (0.2764, calibrated by a single-foot
+drop). MuJoCo soft contacts only rebound when underdamped, and this one made
+standing feet chatter: with a checkpoint-12000 policy holding five quiet poses
+for 10 s, the foot normal force varied 318 ± 144 N, about 10% of contact
+samples sat on the friction cone and the pelvis slid 0.60–0.72 m. The same
+policy with damping ratio 1 varied 318 ± 30 N and drifted 0.004–0.039 m;
+more solver iterations, an elliptic cone or a no-slip pass did not help.
+Decision (2026-11-05): drop the restitution target and use MuJoCo's default
+critically damped foot contact (0.02 s, 1.0); its 1 m/s drop restitution is
+about 0.12.
 
 ## Training-state preservation
 
@@ -739,7 +735,6 @@ unless public sharing is separately authorized, and never commit credentials.
   encoding and actuator-state requirements.
 - Unpublished optimizer/network details, effective multi-GPU batch scope and
   the operational UTD accounting noted above.
-- MuJoCo contact mapping and measured impact response for restitution 0.5.
 - Any additional broad action clipping, actuator/deployment parity and hardware
   validation of the provisional neck parameters.
 - Checkpoint/resume/export contracts, numeric validation gates and quick-run
@@ -750,7 +745,7 @@ implementation choices separately from paper values.
 
 The Stage 1 implementation's resolution of these details (dataset revision,
 split and manifest, sampler estimator, normalization, losses, UTD accounting,
-restitution mapping, action clipping, checkpoint/export contracts, validation
+foot contact parameters, action clipping, checkpoint/export contracts, validation
 gates and budget) is recorded as engineering choices, not paper values, in
 [stage1-implementation.md](stage1-implementation.md).
 
