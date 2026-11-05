@@ -143,14 +143,18 @@ class Stage1Run:
     self.trainer = Stage1Trainer(cfg, self.motions, device)
     self.examples_names = list(cfg.example_clips) or E.select_examples(self.motions)
     self.examples = MotionLibrary(self.motions, "cpu", clip_names=self.examples_names)
-    poses_path = self.run_dir / "standing_poses.json"
-    if not poses_path.exists():
-      poses_path.write_text(json.dumps(S.quiet_poses(self.motions), indent=2))
-    self.standing_poses = json.loads(poses_path.read_text())
+    self.standing_poses = self._standing_poses()
     self.binding_path = self.run_dir / "miniverse.json"
     self.binding = self._bind_miniverse()
     self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
     self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+
+  def _standing_poses(self) -> list[dict]:
+    """Standing-evaluation poses, chosen once from the corpus and fixed in the run dir."""
+    path = self.run_dir / "standing_poses.json"
+    if not path.exists():
+      path.write_text(json.dumps(S.quiet_poses(self.motions), indent=2))
+    return json.loads(path.read_text())
 
   # --- Miniverse binding --------------------------------------------------
   def _graph(self) -> E.InferenceGraph:

@@ -76,6 +76,7 @@ class Stage15Run(Stage1Run):
     self.example_segments = clips
     self.examples = S.example_library(self.motions, clips, self.run_dir / "examples_library", "cpu")
     self.examples_names = [c["name"] for c in self.examples.clips]
+    self.standing_poses = self._standing_poses()
     self.binding = stored or self._bind_miniverse()
     self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
     self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
