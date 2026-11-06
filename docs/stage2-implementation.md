@@ -246,6 +246,55 @@ mechanics, not learned-prior quality. The correction means each latest save
 now pays export/parity/closed-loop cost as required; GPU throughput and this
 additional checkpoint overhead remain to be measured before full training.
 
+## Throughput optimizations (fc3cde5)
+
+Measured on 4 x RTX 5090 (Vast 59332015, EPYC 7B13) on the full five-dataset
+union with a Stage 1 contact-run checkpoint 8000 teacher, width 512, 1024
+environments and 64 steps per iteration per GPU:
+
+| Setup | Seconds per iteration per GPU |
+| --- | --- |
+| Baseline 03fde1a, one GPU, serial collection | about 10.7 |
+| 4 ranks, CUDA-graphed env terms, async collector | 2.52 |
+| Same, with one CUDA MPS daemon for all GPUs | 1.94 |
+| Same, with `env_groups=4` | 0.77 (about 0.95 wall average) |
+
+- `RealEnv(cuda_graphs=True)` replays the encoder-feature and reward
+  calculations and the reset-time `set_const` from CUDA graphs. Features and
+  rewards are bitwise equal to eager on the same states; `set_const` differs
+  at about 1e-5 relative, the same as eager-to-eager run noise.
+  `compile_rewards` fuses the diagnostic reward terms (teacher tokens 100%
+  identical over 20,480 states).
+- Collection runs in one FP32 process per rank, one rollout ahead of
+  optimization; buffers are shared by CUDA IPC and each is consumed once, in
+  fill order. Evaluation and export run in background processes.
+- The prior trains with TF32, a compiled loss and fused AdamW under DDP;
+  observation statistics are all-reduced so every rank keeps the same ones.
+  Against FP32 eager on identical data and minibatch order, the final weights
+  differ by 0.38 (512) and 0.60 (1024) of one update's size; changing only the
+  minibatch order gives 0.50 and 0.73.
+- One export with parity and the native closed loop takes about four minutes
+  on two CPU threads, hence the 16-worker export pool.
+
+## Full run (launched 2026-11-06)
+
+| Item | Value |
+| --- | --- |
+| Host | Vast 59332015, 4 x RTX 5090, MPS daemon at `/tmp/mpsall` |
+| Code | `fc3cde5` (rebased on `0c432b8`) |
+| Teacher | Stage 1.5 run `stage15-contact-8000-con1` checkpoint 3000, sha256 `7f657d97f2d4…6039`, status `stage1.5-candidate` |
+| Corpus | Five-dataset union, qpos `2b709396…`, qvel `637c6175…`, clips `370ce18e…` |
+| Miniverse | Run `trn_4254059220ff41f788d63fae72a11bc0` |
+| Budget | Unbounded (`--iterations 1000000000`; the transition ceiling stops it) |
+
+```bash
+CUDA_MPS_PIPE_DIRECTORY=/tmp/mpsall/pipe torchrun --standalone --nproc-per-node 4 \
+  -m gpc_mjlab.scripts.train_stage2 --motions /root/data/motions \
+  --teacher /root/stage15_policy_0003000.pt --teacher-status stage1.5-candidate \
+  --width 512 --run-dir runs/stage2-w512-s15c3000 --iterations 1000000000 \
+  --set async_collect=true env_groups=4 export_workers=16 latest_interval=200
+```
+
 ## Launch commands (not yet run)
 
 Run on the GPU host at the commit that contains this file, after an accepted
@@ -285,4 +334,3 @@ Before that, a Stage 1 tracker can exercise the full pipeline on the GPU with
   width selection after the matched comparison, including deployment-hardware
   latency.
 - Expert-collection corpus coverage, filtering and reset sampling.
-- Multi-GPU data parallelism (not implemented).

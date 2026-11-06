@@ -990,6 +990,26 @@ and full-training budgets before launching runs. No separate model-only or
 prior-only warm-up phase is added; the normal first 64-step collection precedes
 the first supervised optimization pass.
 
+### Accepted throughput decisions (2026-11-06)
+
+These were accepted by the owner for the first full Stage 2 run. They are our
+adaptations, not Robo-GPC or GPC-code settings.
+
+- Environment groups: each GPU simulates 4 x 1024 environments, and each
+  iteration trains on one 1024-environment block of the same 64-step
+  collection. An iteration is still 64 consecutive steps of 1024 continuing
+  episodes with one shuffled pass, but consecutive iterations come from
+  different episode groups.
+- Prior optimization uses TF32 matmuls; the frozen teacher, simulator-side
+  calculations, evaluation and export stay FP32. Collection runs
+  asynchronously, one rollout ahead of optimization.
+- The first full run uses width 512 and no finite iteration budget; only the
+  GPC launcher transition ceiling stops it. Width 1024 is still to be compared.
+- Pending owner confirmation: the latest-checkpoint interval is 200
+  iterations for that run instead of GPC-code's 10, because each exported
+  checkpoint takes about four CPU minutes and a 70 MB upload. Numbered
+  checkpoints stay at 1000.
+
 ### Remaining Stage 2 decisions
 
 - Actual motion corpus, filtering, splits and dataset coverage for expert
