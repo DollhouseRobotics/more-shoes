@@ -145,7 +145,14 @@ A run directory refuses a different teacher on resume.
   `policy.py` and ONNX model for every start pose and two seeds while
   recomputing tokens and actions with the training code. The Miniverse
   checkpoint (model id `prior`) is published from the background ledger, with
-  idempotency key `<job>:prior:<step>`.
+  idempotency key `<job>:prior:<step>`. If Miniverse marks a checkpoint
+  failed, the publisher retries it once under `<job>:prior:<step>:retry1`
+  and then records it as `rejected` and moves on, so later checkpoints
+  still publish. Network and API errors keep retrying in place.
+- An export takes about 12 minutes and outlasts the 200-iteration save
+  interval, so stopping a run always loses the export of the step held in
+  `resume.pt`. On resume, that step is re-exported from the restored weights
+  when the ledger has no entry for it.
 - `evaluate_interval` (200) iterations; also at iteration 0 (untrained prior)
   and at the final iteration.
 - The run stops at `--iterations` or at the 10^13-transition launcher ceiling,
@@ -357,6 +364,15 @@ Same command as width 512 with `--width 1024 --run-dir
 runs/stage2-w1024-s15c3000`. Both runs are optimizer-bound (collector wait
 0). The optimizer step takes a median 2.40 s at width 1024 versus 1.35 s at
 width 512.
+
+At 19:52 UTC Miniverse failed checkpoint 22400 with "preprocessing runtime
+failed", although its upload matched the local ONNX hash and its parity and
+closed-loop checks passed. The publisher at the time retried the same
+idempotency key, received the same failed checkpoint, and held back every
+later checkpoint. The newest ready checkpoint stayed at 22200 while 22600 to
+24200 waited. The run was stopped at 21:39 UTC, with `resume.pt` at 24400 and
+only that step's export in flight. It resumed at `e8a7c00`, which adds the
+fresh-key retry, the move-on and the resume re-export described above.
 
 ## Launch commands (not yet run)
 
