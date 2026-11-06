@@ -139,3 +139,23 @@ build) evaluates this graph differently. Training is unaffected; the
 Miniverse viewer currently does not reproduce the trained policy exactly.
 The Stage 2 prior bundle uses the same sampler/controller pattern and has
 not been checked this way.
+
+## Full run (launched 2026-11-06)
+
+| Item | Value |
+| --- | --- |
+| Host | Vast 59443744 (offer 59328127): 1 × RTX 4090, EPYC 7302, 125 GB RAM, about 800/830 Mb/s, $0.37/h; cheapest verified 4090/5090 with ≥500/200 Mb/s at launch |
+| Code | `e21d2e8` |
+| Prior | Stage 2 width-1024 run `stage2-w1024-s15c3000` numbered checkpoint 19000 (`policy_0019000.pt`, sha256 `ad532d0b…ec3a`; held-out CE 2.44, generation survival 0.875 at 19000); its teacher is Stage 1.5 `stage15-contact-8000-con1` checkpoint 3000 |
+| Miniverse | Run `trn_df0e13e5c22049c2afab38b50051428f` |
+| Budget | G1 gpc 500 M transitions: stops at iteration 3814 (`--iterations 4000`) |
+| Throughput | 6.65 s per iteration, about 7 h |
+
+```bash
+gpc-train-rlft --prior /root/priors/stage2_w1024_policy_0019000.pt \
+  --run-dir runs/rlft-cola-s2w1024-19000 --iterations 4000 --device cuda:0
+```
+
+Frozen-prior baseline (iteration 0, evaluation seeds): task reward 1.316 per
+step, success 0.023, survival 1.0 over 8 s, velocity error 0.86 m/s, facing
+error 1.28 rad.
