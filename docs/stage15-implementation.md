@@ -274,3 +274,19 @@ g1-getups 0.234 → 0.975, bones-advanced 0.988 → 0.997, g1-crawl 0.952 → 0.
 (63 train, 8 val) are mostly borderline: 60 of them went from 4–5 to 3 of 5
 successes. Most are bones-floor (41). Fifty train clips (0.22 h) remain
 challenging; 63% of the still-challenging train clips are bones-floor.
+
+After the evaluation the Miniverse run was set to `stopped` once every spooled
+metric sample had been acknowledged, and Vast instance 59197940 was
+destroyed. Before that, these directories were copied from the host to the
+control orb (`runs/vast-59197940/` in the thread's workspace, not in Git), and
+all 3,520 files were verified against host-side sha256 sums:
+
+- `runs/stage15-contact-8000-con1`, complete: `resume.pt` at iteration 7000
+  (sha256 `feddaa29…`), policy checkpoints 1000–7000 (7000: `25160dd5…`),
+  exports, ledgers, metrics and the Miniverse spool.
+- `runs/stage15-strat-contact-8000` (including `stage1_init.pt`, which holds
+  the Stage 1 contact run's iteration-8000 networks and optimizers) and
+  `runs/stage15-fulleval-7000`.
+- The three full-union Stage 1 run directories without their `resume.pt`
+  files. Their policy checkpoints, exports and ledgers are kept; their replay
+  and RNG state are not.
