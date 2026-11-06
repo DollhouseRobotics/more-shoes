@@ -86,15 +86,19 @@ def main() -> None:
         "iteration": policy["iteration"],
         "seed": seed,
         "starts": traj["starts"],
+        "floor_starts": [
+          n for n, f in zip(traj["starts"], traj["floor_start"].tolist(), strict=True) if f
+        ],
         "seconds_wall": round(time.time() - t0, 1),
         "metrics": Q.metrics(traj),
       }
       report["results"].append(entry)
       args.report.write_text(json.dumps(report, indent=2))
       free = entry["metrics"]["free"]
+      shown = ("all/10s/fall_stuck_rate", "upright/10s/fall_stuck_rate", "all/10s/apd_pose_m")
       print(
         f"[quality] it={entry['iteration']} seed={seed} "
-        + " ".join(f"{k}={v:.4g}" for k, v in free.items() if "apd" in k or "stuck" in k),
+        + " ".join(f"{k}={free[k]:.4g}" for k in shown),
         flush=True,
       )
 

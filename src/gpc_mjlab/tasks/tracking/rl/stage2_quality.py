@@ -104,6 +104,10 @@ def rollouts(
   gen = torch.Generator(device=device).manual_seed(seed)
   clip = torch.arange(S, device=device)[None, :, None].expand(C, S, N).reshape(-1)
   env.reset(assignment=(clip, torch.zeros_like(clip)))
+  s0 = env.state()[:S]  # condition 0, sample 0 of each start (all samples start equal)
+  down = torch.tensor([0.0, 0.0, -1.0], device=device)
+  up0 = -K.quat_rotate_inv(s0[:, 3:7], down.expand_as(s0[:, :3]))[:, 2]
+  floor = (s0[:, 2] < FALL_HEIGHT_M) | (up0 < FALL_UPRIGHT)
   angle = torch.rand(S, N, generator=gen, device=device) * 2 * math.pi  # shared by conditions
   speed = torch.tensor(conditions, device=device)[:, None, None]
   push = torch.stack((angle.cos(), angle.sin()), -1)[None] * speed[..., None]
@@ -111,7 +115,6 @@ def rollouts(
   pushed = speed.expand(C, S, N).reshape(-1) > 0
   prior.eval()
   root, up, bodies = [], [], []
-  down = torch.tensor([0.0, 0.0, -1.0], device=device)
   for t in range(steps):
     if t == round(push_s * POLICY_HZ) and pushed.any():
       robot = env.robot
@@ -133,6 +136,7 @@ def rollouts(
   out = {
     "conditions": conditions,
     "starts": names,
+    "floor_start": floor.cpu(),  # starts already fallen (crawl or floor poses)
     "root": torch.stack(root, 1).reshape(*shape, 3).cpu(),
     "up": torch.stack(up, 1).reshape(shape).cpu(),
     "bodies": torch.stack(bodies, 1).reshape(*shape, len(kin.body_names), 6).cpu(),
@@ -175,6 +179,20 @@ def normalized_jerk(pos: torch.Tensor) -> tuple[torch.Tensor, float]:
 
 
 def metrics(traj: dict) -> dict:
+  """Per condition, for all starts and separately for upright and floor
+  starts (a floor start is already "fallen", so its rates measure getting up)."""
+  floor = traj["floor_start"]
+  out: dict[str, dict] = {}
+  for group, sel in (("all", torch.ones_like(floor)), ("upright", ~floor), ("floor", floor)):
+    if sel.any():
+      sub = {k: traj[k][:, sel] for k in ("root", "up", "bodies")}
+      for cond, m in _metrics(sub | {"conditions": traj["conditions"]}).items():
+        out.setdefault(cond, {}).update({f"{group}/{k}": v for k, v in m.items()})
+        out[cond][f"{group}/starts"] = float(sel.sum())
+  return out
+
+
+def _metrics(traj: dict) -> dict:
   root, up = traj["root"].double(), traj["up"].double()
   world = traj["bodies"][..., :3].double()
   pose = traj["bodies"][..., 3:].double()
