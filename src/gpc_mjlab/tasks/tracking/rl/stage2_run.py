@@ -404,6 +404,10 @@ class Stage2Run:
       init_states = t.load_resumable(state)
       print(f"[resume] iteration {t.iteration}, transitions {t.transitions}", flush=True)
       self._start(init_states)
+      # Exports outlast the save interval, so a stop always loses the export
+      # of the step resume.pt holds; redo it from the identical restored weights.
+      if self.main and all(e["step"] != t.iteration for e in self.publisher.ledger):
+        self.policy_checkpoint(numbered=t.iteration % cfg.checkpoint_interval == 0)
     else:
       if t.collector is not None:
         t.start()

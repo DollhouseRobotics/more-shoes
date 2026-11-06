@@ -6,6 +6,8 @@ fill, evaluation and export), so telemetry freshness distinguishes a live run
 from a stalled one. Checkpoints are published from a background worker; the
 ledger records every attempt and keeps failed ones for retry, and a checkpoint
 counts as published only once Miniverse reports its derived revision ready.
+A checkpoint Miniverse itself marks failed is retried once under a fresh
+idempotency key, then recorded as rejected so later checkpoints still publish.
 """
 
 from __future__ import annotations
@@ -81,6 +83,10 @@ class Telemetry:
     self.local.close()
 
 
+class CheckpointRejected(RuntimeError):
+  """Miniverse marked the checkpoint failed or rejected; retrying the same key returns it again."""
+
+
 class CheckpointPublisher:
   """Background publication of exported checkpoints with a durable ledger."""
 
@@ -89,7 +95,7 @@ class CheckpointPublisher:
     self.ledger: list[dict] = json.loads(self.path.read_text()) if self.path.exists() else []
     self.run, self.job_id, self.timeout_s = run, job_id, timeout_s
     self.lock = threading.Lock()
-    self.queue: list[dict] = [e for e in self.ledger if e["status"] != "ready"]
+    self.queue: list[dict] = [e for e in self.ledger if e["status"] not in ("ready", "rejected")]
     self.cv = threading.Condition()
     self._thread = threading.Thread(target=self._worker, daemon=True)
     self._thread.start()
@@ -127,7 +133,8 @@ class CheckpointPublisher:
       entry["step"],
       entry["label"],
       models,
-      idempotency_key=f"{self.job_id}:{'+'.join(models)}:{entry['step']}",
+      idempotency_key=f"{self.job_id}:{'+'.join(models)}:{entry['step']}"
+      + (f":retry{entry['key_retry']}" if entry.get("key_retry") else ""),
     )
     checkpoint = result.get("checkpoint", result)
     entry["checkpoint_id"] = checkpoint.get("id")
@@ -146,7 +153,7 @@ class CheckpointPublisher:
         entry["checkpoint"] = found
         return
       if state in ("failed", "rejected"):
-        raise RuntimeError(f"checkpoint {entry['checkpoint_id']} {state}: {found}")
+        raise CheckpointRejected(f"checkpoint {entry['checkpoint_id']} {state}: {found}")
       time.sleep(10)
     raise TimeoutError(f"checkpoint {entry['checkpoint_id']} not ready after {self.timeout_s}s")
 
@@ -169,14 +176,24 @@ class CheckpointPublisher:
         entry["status"] = "failed"
         entry["error"] = repr(error)
         print(f"[publish] step {entry['step']} failed: {error!r}", flush=True)
-        time.sleep(min(300, 30 * entry["attempts"]))
+        if isinstance(error, CheckpointRejected) and not entry.get("key_retry"):
+          entry["key_retry"], entry["retry_attempts"] = 1, 0  # once, under a fresh key
+        elif entry.get("key_retry"):
+          entry["retry_attempts"] = entry.get("retry_attempts", 0) + 1
+          if isinstance(error, CheckpointRejected) or entry["retry_attempts"] >= 3:
+            entry["status"] = "rejected"
+            print(f"[publish] step {entry['step']} rejected; continuing", flush=True)
+            with self.cv:
+              self.queue.pop(0)
+        if entry["status"] == "failed":
+          time.sleep(min(300, 30 * entry["attempts"]))
       with self.lock:
         self._save()
 
   def summary(self) -> dict[str, float]:
     with self.lock:
       ready = sum(e["status"] == "ready" for e in self.ledger)
-      failed = sum(e["status"] == "failed" for e in self.ledger)
+      failed = sum(e["status"] in ("failed", "rejected") for e in self.ledger)
       return {
         "publish/checkpoints_ready": float(ready),
         "publish/checkpoints_failed": float(failed),
