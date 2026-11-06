@@ -145,17 +145,34 @@ not been checked this way.
 | Item | Value |
 | --- | --- |
 | Host | Vast 59443744 (offer 59328127): 1 × RTX 4090, EPYC 7302, 125 GB RAM, about 800/830 Mb/s, $0.37/h; cheapest verified 4090/5090 with ≥500/200 Mb/s at launch |
-| Code | `e21d2e8` |
+| Code | `e21d2e8` plus the telemetry fix `b5d247c` |
 | Prior | Stage 2 width-1024 run `stage2-w1024-s15c3000` numbered checkpoint 19000 (`policy_0019000.pt`, sha256 `ad532d0b…ec3a`; held-out CE 2.44, generation survival 0.875 at 19000); its teacher is Stage 1.5 `stage15-contact-8000-con1` checkpoint 3000 |
-| Miniverse | Run `trn_df0e13e5c22049c2afab38b50051428f` |
+| Miniverse | Run `trn_8616b05455464f0e9ad7c10275f9e425` |
 | Budget | G1 gpc 500 M transitions: stops at iteration 3814 (`--iterations 4000`) |
 | Throughput | 6.65 s per iteration, about 7 h |
 
 ```bash
 gpc-train-rlft --prior /root/priors/stage2_w1024_policy_0019000.pt \
-  --run-dir runs/rlft-cola-s2w1024-19000 --iterations 4000 --device cuda:0
+  --run-dir runs/rlft-cola-s2w1024-19000-b --iterations 4000 --device cuda:0
 ```
 
-Frozen-prior baseline (iteration 0, evaluation seeds): task reward 1.316 per
-step, success 0.023, survival 1.0 over 8 s, velocity error 0.86 m/s, facing
-error 1.28 rad.
+The first launch (`runs/rlft-cola-s2w1024-19000`, Miniverse
+`trn_df0e13e5c22049c2afab38b50051428f`, now `stopped`) was stopped at about
+iteration 35. Every third iteration took 13–16 s because `Telemetry.log`
+waited on the lock held by a 6–10 s flush from this host. With `b5d247c`, `log`
+queues samples and the flusher journals them before uploading. The relaunch
+then holds 6.6–7.4 s per iteration with no flush failures. One relaunch
+attempt also failed before training: the host lost DNS while creating the
+Miniverse run, after uploading source revision 1. The retry uploaded revision
+2 (`brv_ab552a151af446448d7cb0e44aba02fb`), which the run pins. Revision 1 is
+unused.
+
+Frozen-prior baseline (iteration 0 of the relaunch, evaluation seeds): task
+reward 1.273 per step, success 0.070, survival 0.992 over 8 s, velocity error
+0.87 m/s, facing error 1.33 rad, training state preserved. The first launch
+measured 1.316, 0.023, 1.0, 0.86 m/s and 1.28 rad.
+
+Iteration 100: task reward 1.751, success 0.031, survival 0.992, velocity
+error 0.98 m/s, facing error 0.83 rad, KL to the base 0.28, training state
+preserved. Checkpoint 100 is ready as `tck_1c53133405774368a4c89abd88030ec1`
+(revision `brv_7127bd0d6a6b4c9bb9ab50034510f03b`).
