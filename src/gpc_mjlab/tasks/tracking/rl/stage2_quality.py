@@ -104,7 +104,7 @@ def rollouts(
   gen = torch.Generator(device=device).manual_seed(seed)
   clip = torch.arange(S, device=device)[None, :, None].expand(C, S, N).reshape(-1)
   env.reset(assignment=(clip, torch.zeros_like(clip)))
-  s0 = env.state()[:S]  # condition 0, sample 0 of each start (all samples start equal)
+  s0 = env.state().reshape(C, S, N, -1)[0, :, 0]  # one env per start (samples start equal)
   down = torch.tensor([0.0, 0.0, -1.0], device=device)
   up0 = -K.quat_rotate_inv(s0[:, 3:7], down.expand_as(s0[:, :3]))[:, 2]
   floor = (s0[:, 2] < FALL_HEIGHT_M) | (up0 < FALL_UPRIGHT)
@@ -186,13 +186,13 @@ def metrics(traj: dict) -> dict:
   for group, sel in (("all", torch.ones_like(floor)), ("upright", ~floor), ("floor", floor)):
     if sel.any():
       sub = {k: traj[k][:, sel] for k in ("root", "up", "bodies")}
-      for cond, m in _metrics(sub | {"conditions": traj["conditions"]}).items():
+      for cond, m in _metrics(sub | {"conditions": traj["conditions"]}, group == "all").items():
         out.setdefault(cond, {}).update({f"{group}/{k}": v for k, v in m.items()})
         out[cond][f"{group}/starts"] = float(sel.sum())
   return out
 
 
-def _metrics(traj: dict) -> dict:
+def _metrics(traj: dict, per_start: bool = False) -> dict:
   root, up = traj["root"].double(), traj["up"].double()
   world = traj["bodies"][..., :3].double()
   pose = traj["bodies"][..., 3:].double()
@@ -211,6 +211,8 @@ def _metrics(traj: dict) -> dict:
       m[f"{label}/ever_fallen_rate"] = float(ever.float().mean())
       m[f"{label}/recovered_rate"] = float((ever & ~stuck).float().mean())
       m[f"{label}/survival_rate"] = float((~ever).float().mean())
+      if per_start:
+        m[f"{label}/per_start_fall_stuck_rate"] = stuck.float().mean(-1).tolist()
     # Robo-GPC APD over the 10 s window. Pose: includes post-fall frames.
     F = ROBO_GPC_FRAMES
     d_pose = pairwise(pose[c, :, :, :F].flatten(-2)) / math.sqrt(pose.shape[-2])
