@@ -305,6 +305,51 @@ rollouts of 4096 envs (graphed and compiled), 110 graphed-only and 190 of
 1024 envs. The run was resumed from `resume.pt` at iteration 200 without MPS,
 with the same Miniverse run. The MPS fault has not been root-caused.
 
+### MPS fault investigation (2026-11-06)
+
+On a second host (Vast 59352271, 4 x RTX 5090, Xeon 8481C, driver
+595.99.02, CUDA 13.0, torch 2.14.1+cu130, Warp 1.19.0) we ran scratch probes
+under one MPS daemon for all GPUs. Each probe ran one rank's loop with
+width 512 and no Miniverse, evaluation or export. The probes were not
+committed.
+
+| Probe (processes per GPU) | Graphed env terms | Compiled rewards | Faults / probes |
+| --- | --- | --- | --- |
+| Trainer + async collector, `env_groups=4` | yes | yes | 0 / 1 (19 min) |
+| Same | yes | no | 2 / 3 (both on GPU 2, after 1.5 and 3 min; GPU 1 stopped clean at 4.5 min) |
+| Same | no | no | 0 / 1 (19 min) |
+| Same | no | yes | 1 / 1 (GPU 3, after 19 min) |
+| Two independent synchronous trainers, no CUDA IPC | yes | yes | 1 / 4 GPUs within 2 min |
+| Same, Warp mempool off (MJLab also disables its step graph) | yes | yes | 1 / 4 GPUs within 6 min |
+
+Every fault was a sticky `cudaErrorIllegalAddress` that surfaced in torch's
+`merge_sort` or Warp's `release_now`, and MPS tore down every client on that
+GPU. Without MPS there have been no faults on either host: the
+width-512 run has run more than 4,000 iterations on 4 GPUs, plus the
+standalone collectors above. compute-sanitizer memcheck on one non-MPS
+collector reported no invalid accesses. It could not track many torch launches
+("Internal Sanitizer Error") and ran out of memory, so it does not clear the
+code. So the fault needs MPS and two or more of our processes on one GPU. It
+does not depend on our CUDA graphs, compiled rewards, CUDA IPC buffers,
+Warp's mempool or the GPU index. The remaining explanations are an MPS or
+driver defect on this platform, or a latent out-of-bounds access that faults
+only under MPS. Do not use MPS for Stage 2 until one of them is confirmed.
+
+## Full run, width 1024 (launched 2026-11-06)
+
+| Item | Value |
+| --- | --- |
+| Host | Vast 59352271, 4 x RTX 5090, no MPS |
+| Code | `4eeb288` (same training code as `fc3cde5`) |
+| Teacher and corpus | Same as width 512; prepared arrays copied from the width-512 host (identical hashes) |
+| Miniverse | Run `trn_cfa5a28b0ba74e4f9b974e2042c36235` |
+| Budget | Unbounded |
+
+Same command as width 512 with `--width 1024 --run-dir
+runs/stage2-w1024-s15c3000`. Both runs are optimizer-bound (collector wait
+0). The optimizer step takes a median 2.40 s at width 1024 versus 1.35 s at
+width 512.
+
 ## Launch commands (not yet run)
 
 Run on the GPU host at the commit that contains this file, after an accepted
