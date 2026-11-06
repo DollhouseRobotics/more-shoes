@@ -239,3 +239,38 @@ teacher.
 | Miniverse | Run [trn_1a1a6b9328ac4517a00b248454c4cf43](https://miniverse.bot/training/trn_1a1a6b9328ac4517a00b248454c4cf43), source bundle `gpc-mjlab-stage15-stage15-contact-8000-con1@brv_87874da635ba4429b2e6a7f4d0d96e44`; roles 3,277 acquisition / 819 consolidation envs |
 | Consolidation weight | 1.0, provisional, not calibrated. Over iterations 80–150 the weighted consolidation gradient norm was 3.4–5.0 against an acquisition gradient norm of 2.1–7.7 (Stage 1's actor gradient norm was about 2.0), so neither term dominated. 50,000 iterations is an upper bound, not a validated budget |
 | Baseline (iteration 0, matched seeds) | Completion: train challenging 0.094, val challenging 0.078, mastered 1.0 on both splits |
+
+### Paused at iteration 7000 and evaluated on the full corpus (2026-11-06)
+
+Training was stopped at Carlos's request after `resume.pt` and policy
+checkpoint 7000 were saved (native sha256 `25160dd5…`; Miniverse
+`tck_8acb0d140d344ee2818395eac318441f`, `brv_b9d90b007f884fb988d960d78e64d9d4`, ready).
+Re-running the same training command resumes from iteration 7000.
+Iterations 750–1000 were repeated once after the standing-poses crash fixed
+in 0c432b8.
+
+The evaluation re-rolled every clip of the stratification manifest with
+checkpoint 7000 using the manifest's own protocol: the same clips, five rollouts
+each, batch seeds, 4096 envs, reset perturbation, physical randomization and
+sensor noise, and the same ≥4/5 mastered threshold. Each clip's outcome is
+therefore matched against its Stage 1 stratification outcome.
+
+`gpc-evaluate-stage15 --motions /root/data/motions --run-dir runs/stage15-contact-8000-con1 --full-corpus --checkpoint runs/stage15-contact-8000-con1/checkpoints/policy_0007000.pt --report runs/stage15-fulleval-7000/report.json`
+(code c99df29, clean; 986 s on the RTX 5090; report sha256 `c14ecfc7…`, per-clip
+results `dc7a2447…`).
+
+| Split / group | Clips | Stage 1 completion | Iteration 7000 completion | Mastered (Stage 1 → 7000) |
+| --- | ---: | ---: | ---: | ---: |
+| train challenging | 1,198 | 0.081 | 0.960 | 0 → 1,148 |
+| train mastered | 29,965 | 0.995 | 0.996 | 29,965 → 29,902 |
+| val challenging | 65 | 0.065 | 0.926 | 0 → 60 |
+| val mastered | 1,650 | 0.996 | 0.995 | 1,650 → 1,642 |
+| train all | 31,163 | 0.960 | 0.995 | 96.2% → 99.6% |
+| val all | 1,715 | 0.961 | 0.992 | 96.2% → 99.2% |
+
+By dataset (train completion, Stage 1 → 7000): bones-floor 0.887 → 0.991,
+g1-getups 0.234 → 0.975, bones-advanced 0.988 → 0.997, g1-crawl 0.952 → 0.981,
+15 h basic 0.995 → 0.996. The 71 mastered clips that now fall below threshold
+(63 train, 8 val) are mostly borderline: 60 of them went from 4–5 to 3 of 5
+successes. Most are bones-floor (41). Fifty train clips (0.22 h) remain
+challenging; 63% of the still-challenging train clips are bones-floor.
