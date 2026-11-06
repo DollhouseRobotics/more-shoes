@@ -30,6 +30,7 @@ gpc-train-stage15 = "gpc_mjlab.scripts.train_stage15:main"
 gpc-evaluate-stage15 = "gpc_mjlab.scripts.evaluate_stage15:main"
 gpc-train-stage2 = "gpc_mjlab.scripts.train_stage2:main"
 gpc-evaluate-stage2 = "gpc_mjlab.scripts.evaluate_stage2:main"
+gpc-evaluate-stage2-quality = "gpc_mjlab.scripts.evaluate_stage2_quality:main"
 gpc-check-miniverse-stage2 = "gpc_mjlab.scripts.check_miniverse_stage2:main"
 
 [project.entry-points."mjlab.tasks"]
