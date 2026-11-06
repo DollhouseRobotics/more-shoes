@@ -115,11 +115,17 @@ def _example(inputs) -> tuple[torch.Tensor, ...]:
 
 
 def export_model(
-  graph: PriorPolicyGraph, path: Path, bundle_id: str, provenance: dict, actuator_names: list[str]
+  graph: nn.Module,
+  path: Path,
+  bundle_id: str,
+  provenance: dict,
+  actuator_names: list[str],
+  inputs=INPUTS,
+  outputs=OUTPUTS,
 ) -> str:
   """ONNX export with the embedded Miniverse 0.3 simulation contract (the
-  Stage 1 contract layout with this model's tensors)."""
-  inputs, outputs = INPUTS, OUTPUTS
+  Stage 1 contract layout with this model's tensors). The first output is the
+  actuator targets."""
   graph = graph.cpu().eval()
   path.parent.mkdir(parents=True, exist_ok=True)
   fast = torch.backends.mha.get_fastpath_enabled()

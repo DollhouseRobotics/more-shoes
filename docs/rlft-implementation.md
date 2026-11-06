@@ -1,0 +1,141 @@
+# Joystick RLFT (CoLA) implementation record
+
+This file records how `src/gpc_mjlab` implements joystick RLFT on the frozen
+Stage 2 prior (spec, "Joystick RLFT (CoLA) on the Stage 2 prior"), the
+engineering choices the spec leaves open, and the validation evidence.
+Commands, rewards, adapter and PPO settings come from the G1 gpc steering
+implementation (`DollhouseRobotics/g1-gpc@774eba3`,
+`src/dollhouse_g1/steering.py`, `steering_policy.py`, `steering_training.py`,
+`steering_env.py`) and are not repeated here.
+
+## Package map
+
+| Module | Responsibility |
+| --- | --- |
+| `rl/cola.py` | `DoRA` command adapter, `ColaPolicy` (frozen prior + decoder, explicit post-LN blocks, key/value-cached sampling, teacher-forced logits), full-support categorical draw and statistics |
+| `tasks/steering/mdp.py` | `SteeringCommands` (facing anchor, resampling) and `steering_reward` |
+| `tasks/steering/steering_env_cfg.py` | MJLab steering env: tracking scene/robot/actuation/randomization, standing reset with uniform yaw, non-foot contact sensor |
+| `tasks/steering/rl/cola_cfg.py` | `ColaCfg`: G1 gpc settings and our choices |
+| `tasks/steering/rl/cola_env.py` | `SteeringEnv`: Stage 1 sensing/history, reward, termination, timeout, diagnostics |
+| `tasks/steering/rl/cola.py` | `ColaTrainer`: rollout, GAE, PPO, evaluation with preservation fingerprints, native state |
+| `tasks/steering/rl/cola_run.py`, `cola_export.py`, `miniverse_cola_policy.py` | Run directory, Miniverse run and checkpoints, fused ONNX step, joystick bundle/controller, parity and closed-loop checks |
+| `scripts/train_rlft.py`, `scripts/check_miniverse_rlft.py` | Thin CLIs |
+
+## Engineering choices
+
+### Policy
+
+- Prior input is the newest frame of the decoder history: the noisy
+  90-scalar Stage 1 frame with calibration bias and the executed previous
+  normalized action, exactly what Stage 2 trained on. The Miniverse graph uses
+  the clean frame without bias, as the Stage 2 export does.
+- Adapters: one DoRA per transformer layer on that layer's input, FiLM
+  (gamma, beta) from the raw 4-D command, `m = 0` at start (exact base
+  equivalence, checked to 0.0 logit difference), `A ~ N(0, 1/d)`,
+  `B ~ N(0, 1e-8)`. Only adapter parameters are optimized; the observation
+  encoder, statistics, embeddings, head and decoder never change
+  (`eval/frozen_unchanged`).
+- Sampling: full-support temperature-1 categorical by inverting the
+  vocabulary-order CDF with an explicit uniform, so the controller owns the
+  randomness and the export reproduces training draws.
+- The transformer is evaluated by explicit post-LN blocks with
+  matmul/softmax attention instead of `nn.TransformerEncoderLayer`. In FP32
+  they are within 3.6e-5 of a float64 reference, the same as the stock layer
+  with its fast path disabled. The stock eval fast path is 3.5e-2 away.
+- Rollout sampling uses a per-layer key/value cache. Base logits from the
+  rollout are kept and reused in PPO, since the base is frozen and sees the
+  same inputs.
+
+### Task
+
+- Reset: MJLab default standing pose at 0.76 m, uniform yaw, uniform ±0.02 rad
+  joint offsets, zero velocity, Stage 1 physical randomization per episode.
+  No reset pose/velocity perturbation and no pushes.
+- Heading and velocity use the pelvis free joint (the source used its root).
+- Action-rate term: L2 of `(a_t - a_{t-1}) * action_scale`, the physical
+  joint-target change, with a zero previous action at reset.
+- Joint-limit term: MJLab's 0.9 soft limits (the source's 0.9 fraction of the
+  physical range); termination at 1 rad beyond the hard range.
+- Undesired contact: count of non-foot bodies whose MJLab net contact force
+  exceeds 1 N after the step.
+- Critic input: prior-normalized clean frame, command, local planar base
+  velocity, vertical velocity, pelvis height, fallen-step fraction and command
+  clock (G1 gpc layout, our frame).
+- Evaluation: separate 128-env MJLab environment, 400 steps from fresh resets
+  with seeded commands and sampler draws, the G1 gpc success thresholds; the
+  base prior is evaluated with the same seeds at iteration 0. Training
+  environment, RNG streams, adapters, critic and frozen weights are
+  fingerprinted around each evaluation (`preservation.jsonl`).
+
+### Optimization and throughput
+
+- Single GPU, 4096 envs, minibatch 4096, no microbatching. The source's
+  update-KL early stop and gradient clipping are kept. TF32 for all
+  transformer matmuls in rollout and PPO; simulator-side code and decoder stay
+  FP32.
+- Measured on one RTX 4090 (Vast 59443744), 4096 envs × 32 steps:
+
+| Change | Collect (s) | PPO (s) | Iteration (s) |
+| --- | --- | --- | --- |
+| Straight port (full recompute per token, stock layers) | 5.55 | 7.92 | 13.5 |
+| Key/value-cached sampling, rollout base logits reused in PPO | 4.28 | 5.72 | 10.0 |
+| Explicit matmul attention (PyTorch's FP32 memory-efficient kernel took 53% of rollout GPU time on these ≤4-position sequences) | 2.64 | 4.02 | 6.7 |
+
+  `torch.compile` was tried and not adopted: the compiled rollout step was
+  slower (80 vs 55 ms) and the compiled PPO step (44 vs 58 ms) would put
+  rollout and replay log-probabilities on different numeric paths.
+- With TF32 the cached sampler's adapted logits differ from teacher-forced
+  logits by at most 5e-3 (1.4e-5 in FP32), which bounds the rollout/replay
+  log-ratio noise far inside the 0.2 PPO clip.
+
+### Checkpoints and Miniverse
+
+- Every `checkpoint_interval` (100) iterations and at the stop: `resume.pt`
+  (adapters, critic, both AdamW states, counters, RNG, sampler, shuffle and
+  command generators) and the inference state; numbered `policy_*.pt` every
+  500. Live episodes restart on resume, as in Stage 2.
+- Each saved policy is exported in a background process, parity-checked on
+  32 random inputs, latency-measured and run in native MuJoCo through a
+  scripted joystick sequence with the bundle's own `policy.py`, then
+  published with idempotency key `<job>:policy:<step>`.
+- Bundle: one fused `policy` model (state, history, previous action, reset,
+  four uniforms, command → targets), a `movement` joystick (UI [right,
+  forward] → [forward, left] m/s, clipped to 1.5 m/s) and a `facing` scalar,
+  each with gamepad bindings, and the default standing start.
+
+## Validation evidence
+
+See "Runs" below for the commands. Hardware: Vast 59443744, 1 × RTX 4090,
+driver 595.58.03, torch 2.14.1+cu130.
+
+| Check | Result |
+| --- | --- |
+| Base equivalence at start | Adapted (m = 0) vs base logits: 0.0; base path vs Stage 2 `CodePrior` (unfused): 3.6e-5 vs float64 for both |
+| Cached sampler | FP32 1.4e-5 / TF32 5e-3 max logit difference to teacher-forced; base path bitwise equal |
+| Export (nonzero random adapters) | 32 parity samples: 0 token mismatches, targets 1.3e-6; native-MuJoCo closed loop 500 steps: 0 token mismatches, action difference 3.8e-6; strict `model validate` and `bundle validate` clean |
+| Smoke run and resume | `runs/rlft-smoke` (256 envs), Miniverse run `trn_242a673be3ff4951ad7e45baf9a83e0d`: checkpoints 2, 3 ready; resumed at 3 into the same run, checkpoint 4 ready (`brv_f95f4066…`); preservation 1 at 0, 2, 3, 4; actor and critic updates and KL to base nonzero from iteration 1 |
+| Base prior from the standing reset | 256 randomized MJLab episodes: 3% fall below 0.45 m within 10 s, none within 2 s. Exported step-3 bundle in native MuJoCo, 16 sampler seeds: all stand 5 s |
+| Miniverse controls | `gpc-check-miniverse-rlft` on the step-2 revision passed and the joystick and facing commands were applied (`effectiveCommands`), but the robot fell at 1.78 s |
+
+### Open issue: Miniverse inference differs from the exported graph
+
+Miniverse serves these checkpoints through a TensorRT plan
+(`backend: tensorrt_plan`, no CPU fallback). From the same start, the step-0
+actuation in Miniverse equals the local controller's; from step 1 on it does
+not. Isolated, with the step-2 revision:
+
+- Physics: from Miniverse's own step-0 state and actuation, native MuJoCo
+  reproduces its step-1 state to 3.5e-8 (qpos) and 8.8e-7 (qvel).
+- Controller randomness: the Miniverse sandbox's
+  `np.random.default_rng(0)` yields the same draws as local NumPy.
+- Model: on Miniverse's exact step-1 state, ONNX Runtime and a local
+  TensorRT 11.4 engine (TF32 on and off) agree on all 66 tested inputs
+  (tokens equal, targets within 1.1e-6), yet both differ from the actuation
+  Miniverse applied by 0.21. Zeroed or misrouted carried history, previous
+  action, reset flag or uniform draws do not reproduce Miniverse's value either.
+
+So the server-side compiled model (TensorRT-RTX or a different TensorRT
+build) evaluates this graph differently. Training is unaffected; the
+Miniverse viewer currently does not reproduce the trained policy exactly.
+The Stage 2 prior bundle uses the same sampler/controller pattern and has
+not been checked this way.

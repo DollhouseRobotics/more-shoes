@@ -65,7 +65,8 @@ switcher over held-out example references.
   settings, compare both selected transformer widths, and generate with
   nucleus sampling at top-p 0.9 and temperature 1.0.
 
-Downstream task adaptation is not part of the current implementation scope.
+Joystick RLFT (CoLA command adapters on the frozen Stage 2 prior) is
+implemented; see [docs/rlft-implementation.md](docs/rlft-implementation.md).
 Finite validation budgets, datasets and remaining porting decisions must be
 settled before launching training. A short validation run must establish
 correctness before full training.

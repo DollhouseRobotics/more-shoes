@@ -1064,3 +1064,36 @@ statistics state, expert reset sampling, checkpoint cadence and Miniverse
 bundle) are recorded as engineering choices, not paper values, in
 [stage2-implementation.md](stage2-implementation.md). The budgets, acceptance
 gates, width selection and corpus coverage listed above remain open.
+
+## Joystick RLFT (CoLA) on the Stage 2 prior
+
+Decision (owner, 2026-11-06): implement joystick RLFT on the frozen Stage 2
+prior, taking the commands and reward formulation from the G1 gpc steering
+task (DollhouseRobotics/g1-gpc `src/dollhouse_g1/steering.py` and
+`steering_training.py`, documented in its `docs/steering-rlft.md`). Use that
+implementation's single-GPU settings unless listed below. These are G1 gpc
+implementation choices, not paper-reported steering settings; the supplied
+CoLA paper gives the tracking-reward forms and regularizer weights only.
+
+| Component | Selected contract | Source |
+| --- | --- | --- |
+| Policy | Frozen Stage 2 prior and frozen Stage 1.5 decoder; trainable rank-32, alpha-64 DoRA adapters on every prior transformer layer, FiLM-conditioned on the 4-D local command; adapter scale `m` starts at zero | G1 gpc |
+| Command | Commanded velocity (x forward, y left, m/s) in the commanded facing frame, plus the facing direction; both expressed in robot-yaw axes for the policy | G1 gpc |
+| Command sampling | Speed uniform [0.2, 1.5] m/s, stop probability 0.1, uniform direction; facing changes with probability 0.5 to a uniform angle and anchors at the current yaw; resample every 100–250 control steps | G1 gpc |
+| Reward | `exp(cos(facing error) - 1)` + `exp(cos(velocity direction error) - 1)` (zero below 0.1 m/s commanded or measured) + `exp(-0.5 ((speed - commanded) / 0.5)^2)` - 0.1 L2 physical joint-target change - 10 sum of soft-limit violation - 0.1 count of non-foot bodies above 1 N contact; no dt scaling | G1 gpc |
+| KL regularization | Rollout reward minus 0.1 times the prefix-summed KL(adapted || base) at sampled prefixes; PPO adds its direct derivative | G1 gpc |
+| Sampling | Full-support temperature-1 categorical over each token, not the Stage 2 top-p 0.9 nucleus, so PPO ratios are exact | G1 gpc |
+| Episodes | 20 s timeout (bootstrapped); termination after 150 consecutive fallen steps (pelvis below 0.45 m or uprightness below 0.6) or a joint 1 rad beyond its physical range | G1 gpc |
+| PPO | 4096 envs, 32-step rollouts, 4096 minibatches, 2 epochs, gamma 0.99, lambda 0.95, clip 0.2, AdamW 1e-4 for adapters and critic, clip-norm 25, centered (unscaled) advantages, stop actor updates after a minibatch's update KL exceeds 0.03, no entropy bonus | G1 gpc |
+| Critic | Four 1024-wide ReLU layers on the clean frame (prior-normalized), command and privileged base velocity, height, fallen-step and command-clock features | G1 gpc, adapted to our frame |
+| Budget | 500 M transitions, about 3800 iterations | G1 gpc target |
+
+Our adaptations: the robot, sensing, physical randomization, actuation and
+50 Hz control are the Stage 1 contract the prior and decoder were trained on
+(90-scalar noisy frame, calibration bias, ten-frame decoder history),
+not the G1 gpc ProtoMotions observation. Resets are the default standing
+pose with uniform yaw and ±0.02 rad joint noise on flat ground. The
+action-rate term uses the physical target change of the executed normalized
+action times the nominal action scale. No motion corpus or reference teacher
+is used. Engineering choices are recorded in
+[rlft-implementation.md](rlft-implementation.md).

@@ -42,8 +42,9 @@ def _git(*args: str) -> str:
     return "unknown"
 
 
-def provenance(cfg: Stage1Cfg, motions: Path, device: str, examples: list[str]) -> dict:
-  manifest = json.loads((motions / "manifest.json").read_text())
+def provenance(cfg: Stage1Cfg, motions: Path | None, device: str, examples: list[str]) -> dict:
+  """``motions`` is None for training that uses no motion corpus (joystick RLFT)."""
+  manifest = json.loads((motions / "manifest.json").read_text()) if motions else {}
   hw: dict = {"host": platform.node(), "python": sys.version.split()[0], "device": device}
   if device.startswith("cuda"):
     p = torch.cuda.get_device_properties(device)
@@ -94,7 +95,7 @@ def provenance(cfg: Stage1Cfg, motions: Path, device: str, examples: list[str]) 
         "clipsSha256",
       )
     }
-    | {"prepared_manifest_sha256": E.sha256(motions / "manifest.json")},
+    | {"prepared_manifest_sha256": E.sha256(motions / "manifest.json") if motions else None},
     "robot": {
       "id": G1.ROBOT_ID,
       "robots_revision": G1.ROBOTS_REVISION,
