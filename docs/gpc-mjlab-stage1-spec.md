@@ -628,7 +628,7 @@ validation, not committed unit-test code. Seed nonzero episode progress,
 motion clocks and counters, invoke the side rollout, and record before/after
 state showing preservation. Follow the evidence policy in `AGENTS.md`.
 
-## Data splits and quick-run validation
+## Training data and quick-run validation
 
 Use the private Dollhouse Robotics 50-hour basic motion corpus,
 [`dollhouserobotics/bones-seed-50hrs-dollhouse-g1`](https://huggingface.co/datasets/dollhouserobotics/bones-seed-50hrs-dollhouse-g1),
