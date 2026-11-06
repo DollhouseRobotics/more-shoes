@@ -649,18 +649,22 @@ the union of five private datasets, as Carlos requested, instead of the
 The 15-hour basic set is a byte-identical subset of the 50-hour corpus. The
 advanced set excludes the 50-hour and floor clips, and floor excludes the four
 clips it shared with the basic set. Clip names must be unique across the
-union. The source-group hash split applies to all five datasets, so a take and
-its mirror never span both splits. All five store the same packed 30 Hz,
-27-joint, tree-order layout as the 50-hour corpus.
+union. All five store the same packed 30 Hz, 27-joint, tree-order layout as
+the 50-hour corpus.
 
-Use source-motion-disjoint training and validation splits. Segmenting a source
-motion must not place related windows in both splits. Record source IDs,
-retargeting, filtering and retained clips in a versioned manifest. The dataset
-revision, split and filtering thresholds remain to be recorded.
+Decision (owner, 2026-11-06): from here on, every stage trains on all of the
+data, with no held-out split. Evaluation clips and starting states come from
+the training corpus. Runs before this decision (Stage 1, Stage 1.5
+`stage15-contact-8000-con1` and the Stage 2 width-512 and width-1024 runs) used
+a 5% source-group validation split, and the code still applies it
+(`VAL_PERCENT` in `prepare_motions.py`) until it is changed.
 
-Before a full run, check model prediction error on held-out real transitions
-and multi-step windows, then check that policy updates improve tracking in
-the real simulator rather than only in imagination. Measure FSQ code usage,
+Record source IDs, retargeting, filtering and retained clips in a versioned
+manifest. The dataset revision and filtering thresholds remain to be recorded.
+
+Before a full run, check model prediction error on real transitions from
+fresh rollouts, including multi-step windows, then check that policy updates
+improve tracking in the real simulator rather than only in imagination. Measure FSQ code usage,
 saturation and gradients through the encoder/decoder, alongside actuator
 saturation and failure rates. Verify coordinate transforms and real/imagined
 reward parity on matched states. Exercise timeout, clip-end and physical-failure
@@ -685,9 +689,9 @@ code/dependency revisions, dataset manifest and robot asset identity on the run.
 
 | Stage | Required metric coverage | Checkpoint Miniverse |
 | --- | --- | --- |
-| Stage 1 | Real tracking errors/returns, failure and episode-length statistics, held-out one-step/multi-step model error, actor/critic/model losses, FSQ usage/saturation, actuator saturation, joint-target jitter and standing-in-place drift, and throughput | Exact tracker encoder/FSQ/decoder inference path, selected robot and a working switcher over several named example references |
+| Stage 1 | Real tracking errors/returns, failure and episode-length statistics, one-step/multi-step model error on fresh real rollouts, actor/critic/model losses, FSQ usage/saturation, actuator saturation, joint-target jitter and standing-in-place drift, and throughput | Exact tracker encoder/FSQ/decoder inference path, selected robot and a working switcher over several named example references |
 | Stage 1.5 | Stage 1 diagnostics plus challenging-skill acquisition, mastered-skill retention, role sample counts and consolidation loss | Exact refined tracker with selectable mastered and challenging references |
-| Stage 2 | Training/held-out token loss, code statistics, closed-loop tracking/generation/failure metrics and throughput | Exact prior with frozen decoder and required sensor history, plus controls for its implemented conditioning |
+| Stage 2 | Training token loss, code statistics, closed-loop tracking/generation/failure metrics and throughput | Exact prior with frozen decoder and required sensor history, plus controls for its implemented conditioning |
 | Future joystick-conditioned training | Task returns, command-following errors, failures and throughput, alongside relevant optimizer metrics | Exact policy with working joystick controls |
 
 For every saved policy checkpoint, publish a corresponding Miniverse training
@@ -729,7 +733,7 @@ unless public sharing is separately authorized, and never commit credentials.
 
 ## Stage 1 remaining implementation details
 
-- Dataset revision/split/filter manifest and the unpublished sampler-estimator,
+- Dataset revision/filter manifest and the unpublished sampler-estimator,
   historical-weight, within-bin and distributed-statistic details listed above.
 - World-model feature normalization, state-loss scaling, simulator-context
   encoding and actuator-state requirements.
@@ -743,8 +747,8 @@ unless public sharing is separately authorized, and never commit credentials.
 Do not resolve these gaps by copying the existing tracker wholesale. Record
 implementation choices separately from paper values.
 
-The Stage 1 implementation's resolution of these details (dataset revision,
-split and manifest, sampler estimator, normalization, losses, UTD accounting,
+The Stage 1 implementation's resolution of these details (dataset revision
+and manifest, sampler estimator, normalization, losses, UTD accounting,
 foot contact parameters, action clipping, checkpoint/export contracts, validation
 gates and budget) is recorded as engineering choices, not paper values, in
 [stage1-implementation.md](stage1-implementation.md).
@@ -762,8 +766,7 @@ decision changes them. Stage 1.5 does not train a generative prior.
 Freeze the Stage 1 tracker for stratification. Partition source motions longer
 than 10 seconds into 10-second clips and retain shorter motions as individual
 clips, following ER Section IV-C. Handling of a trailing partial clip remains
-to be specified; do not silently drop motion data. Preserve source-motion
-split membership when segmenting.
+to be specified; do not silently drop motion data.
 
 Evaluate each clip with five randomized rollouts from its start, using the
 selected Stage 1 reset perturbations, physical randomization and sensor noise.
@@ -869,10 +872,9 @@ Evaluate both transformer-width options below before selecting the prior's
 capacity.
 
 Accepted (owner, 2026-11-06): continue Stage 2 at width 1024 and cancel the
-width-512 run. Both full runs used the same teacher and corpus. At iteration
-1800, held-out token cross-entropy was 2.37 at width 1024 and 2.44 at width
-512. This decision came before the matched-budget, generation-quality and
-deployment-latency comparison below, which remains undone.
+width-512 run. Both full runs used the same teacher and corpus. This decision
+came before the matched-budget, generation-quality and deployment-latency
+comparison below, which remains undone.
 
 | Candidate | Model width | Feed-forward width | Dimensions per head with 8 heads |
 | --- | --- | --- | --- |
@@ -881,9 +883,8 @@ deployment-latency comparison below, which remains undone.
 
 Compare the widths under the same Robo-GPC-style 3-layer, 8-head setup, with
 matched inputs, training data, update budget and evaluation seeds. Compare
-held-out token prediction, generated-motion quality and recovery, and measured
-inference latency on the intended deployment hardware. Do not select capacity
-on training loss alone.
+generated-motion quality and recovery, and measured inference latency on the
+intended deployment hardware. Do not select capacity on training loss alone.
 
 The 1024/4096 pair comes from original GPC Table 10; 512/2048 is our smaller
 candidate, not a published Robo-GPC setting. Both use a conventional 4x
@@ -1017,7 +1018,7 @@ adaptations, not Robo-GPC or GPC-code settings.
 
 ### Remaining Stage 2 decisions
 
-- Actual motion corpus, filtering, splits and dataset coverage for expert
+- Actual motion corpus, filtering and dataset coverage for expert
   collection, consistent with the earlier data-manifest contract.
 - Finite quick-run and full-training budgets, numeric acceptance gates and
   selection of the winning width after the matched comparison.
