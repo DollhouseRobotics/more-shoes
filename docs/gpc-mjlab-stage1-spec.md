@@ -1005,10 +1005,9 @@ adaptations, not Robo-GPC or GPC-code settings.
   asynchronously, one rollout ahead of optimization.
 - The first full run uses width 512 and no finite iteration budget; only the
   GPC launcher transition ceiling stops it. Width 1024 is still to be compared.
-- Pending owner confirmation: the latest-checkpoint interval is 200
-  iterations for that run instead of GPC-code's 10, because each exported
-  checkpoint takes about four CPU minutes and a 70 MB upload. Numbered
-  checkpoints stay at 1000.
+- The latest-checkpoint interval is 200 iterations for that run instead of
+  GPC-code's 10, because each exported checkpoint takes about four CPU
+  minutes and a 70 MB upload. Numbered checkpoints stay at 1000.
 
 ### Remaining Stage 2 decisions
 
