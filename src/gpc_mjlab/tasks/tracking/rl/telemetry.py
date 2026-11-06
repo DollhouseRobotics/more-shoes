@@ -42,7 +42,9 @@ class Telemetry:
     self.run: TrainingRun = (
       client().training(spool_dir=self.run_dir / "miniverse-spool").resume(run_id)
     )
-    self.lock = threading.Lock()
+    self.lock = threading.Lock()  # SDK journal and flush, flusher-side only
+    self._pending: list[tuple[dict, int]] = []
+    self._pending_lock = threading.Lock()
     self.local = (self.run_dir / "metrics.jsonl").open("a")
     self.flush_seconds = flush_seconds
     self.flushes = self.flush_failures = 0
@@ -52,14 +54,25 @@ class Telemetry:
     self._thread.start()
 
   def log(self, metrics: dict[str, float], step: int) -> None:
+    """Write the local log now and queue the sample for the SDK journal.
+
+    The training thread never waits on Miniverse: a flush from a distant host
+    took 6-10 s, and holding the journal lock across it stalled every third
+    iteration. The flusher journals queued samples, in order, before each
+    flush.
+    """
     clean = {k: float(v) for k, v in metrics.items() if v == v and abs(v) != float("inf")}
-    with self.lock:
+    with self._pending_lock:
       self.local.write(json.dumps({"step": step, "time": time.time(), "metrics": clean}) + "\n")
       self.local.flush()
-      self.run.log(clean, step=step)
+      self._pending.append((clean, step))
 
   def flush(self) -> bool:
     with self.lock:
+      with self._pending_lock:
+        pending, self._pending = self._pending, []
+      for clean, step in pending:
+        self.run.log(clean, step=step)
       try:
         self.run.flush()
         self.flushes += 1
