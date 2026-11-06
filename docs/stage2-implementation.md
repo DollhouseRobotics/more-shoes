@@ -335,6 +335,14 @@ Warp's mempool or the GPU index. The remaining explanations are an MPS or
 driver defect on this platform, or a latent out-of-bounds access that faults
 only under MPS. Do not use MPS for Stage 2 until one of them is confirmed.
 
+### Width-512 run cancelled
+
+The owner cancelled the width-512 run at iteration 9022 (04:56 UTC) after
+selecting width 1024. All 43 ledger checkpoints, 400 to 8800, are ready in
+Miniverse, and the run is marked `stopped`. Its host, Vast 59332015, was destroyed along with its native
+`resume.pt`, so this run cannot be resumed. At iteration 8000, held-out
+cross-entropy was 2.35 and survival 0.84.
+
 ## Full run, width 1024 (launched 2026-11-06)
 
 | Item | Value |
@@ -385,7 +393,7 @@ Before that, a Stage 1 tracker can exercise the full pipeline on the GPU with
 
 ## Remaining decisions
 
-- Finite quick-validation and full budgets, numeric acceptance gates and the
-  width selection after the matched comparison, including deployment-hardware
-  latency.
+- Finite quick-validation and full budgets and numeric acceptance gates. The
+  owner selected width 1024 (see the spec); the matched comparison and
+  deployment-hardware latency were not measured.
 - Expert-collection corpus coverage, filtering and reset sampling.

@@ -866,7 +866,13 @@ substitute original GPC's 40 scalars, 9 levels, groups of 5, 6 layers or 4 heads
 ### Width comparison
 
 Evaluate both transformer-width options below before selecting the prior's
-capacity. Neither option is the selected production width yet.
+capacity.
+
+Accepted (owner, 2026-11-06): continue Stage 2 at width 1024 and cancel the
+width-512 run. Both full runs used the same teacher and corpus. At iteration
+1800, held-out token cross-entropy was 2.37 at width 1024 and 2.44 at width
+512. This decision came before the matched-budget, generation-quality and
+deployment-latency comparison below, which remains undone.
 
 | Candidate | Model width | Feed-forward width | Dimensions per head with 8 heads |
 | --- | --- | --- | --- |
