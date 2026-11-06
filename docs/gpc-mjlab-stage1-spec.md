@@ -1016,6 +1016,21 @@ adaptations, not Robo-GPC or GPC-code settings.
   GPC-code's 10, because each exported checkpoint takes about four CPU
   minutes and a 70 MB upload. Numbered checkpoints stay at 1000.
 
+### Prior quality evaluation
+
+Judge a prior by closed-loop unconditional sampling, as Robo-GPC (Table 1,
+Appendix A.5) and GPC (Table 9, Appendix C.3) do. Do not judge it by token loss.
+Neither paper reports held-out token loss or a checkpoint-selection rule.
+`gpc-evaluate-stage2-quality` reports:
+- APD pose and root.
+- The fallen-and-stuck rate, free and after 2.4 and 9.8 m/s pushes.
+- Survival.
+- Normalized jerk and mean acceleration.
+
+The protocol and the first results are recorded in
+[stage2-implementation.md](stage2-implementation.md). These measurements
+are not acceptance gates. Numeric gates remain open.
+
 ### Remaining Stage 2 decisions
 
 - Actual motion corpus, filtering and dataset coverage for expert

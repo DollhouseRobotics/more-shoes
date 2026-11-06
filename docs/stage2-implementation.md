@@ -374,6 +374,70 @@ later checkpoint. The newest ready checkpoint stayed at 22200 while 22600 to
 only that step's export in flight. It resumed at `e8a7c00`, which adds the
 fresh-key retry, the move-on and the resume re-export described above.
 
+## Unconditional quality evaluation (2026-11-06)
+
+The owner stopped the width-1024 run at iteration 25488, because training
+loss had plateaued at about 1.87 (cross-entropy 1.75) since about 20000.
+Checkpoint 25400's export was in flight and was lost; 25200 is the newest
+published checkpoint. `gpc-evaluate-stage2-quality` (`556bf9c`) then sampled
+numbered checkpoints 1000 to 25000 unconditionally, following Robo-GPC
+Table 1 / Appendix A.5 and GPC Table 9 / Appendix C.3.
+
+- Starts: frame 0 of 32 clips spread over the sorted corpus, with nominal
+  physics and no reset perturbation. Each start gets 8 samples at top-p 0.9,
+  T 1.0, for 20 s, under three conditions: no push, and root-velocity impulses
+  of 2.4 and 9.8 m/s at 4 s. Push directions are seeded per (start, sample),
+  and seeds 0 and 1 give the same directions for every checkpoint.
+- Fallen: pelvis below 0.45 m or uprightness below 0.6. Stuck: 50 fallen frames
+  in a row with less than 0.20 m of horizontal pelvis movement. Robo-GPC's fall
+  rate is the stuck rate over 10 s; we also report 20 s.
+- APD pose: RMS distance between samples of the pelvis-relative, heading-frame
+  body positions, averaged over 10 s. APD root: distance between pelvis xy paths
+  over the common non-stuck prefix, skipping pairs with less than 50 common
+  frames. Normalized jerk: Hogan-Sternad over 0.4 s windows, skipping windows
+  with less than 1 cm of travel.
+- 4 of the 32 starts are crawl poses (floor starts). They are reported
+  separately, because they start out "fallen".
+
+Upright starts (28 x 8 rollouts), mean of two seeds. The seed spread is at most
+0.04 for every value shown.
+
+| Iteration | No push: stuck 20 s | 2.4 m/s: stuck 20 s | 2.4 m/s: ever fallen | 9.8 m/s: stuck 20 s | 9.8 m/s: recovered | APD pose (m) | APD root (m) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1000 | 9.8% | 13.8% | 19.2% | 60.3% | 39.7% | 0.061 | 0.26 |
+| 3000 | 11.2% | 14.5% | 20.1% | 59.8% | 40.2% | 0.052 | 0.25 |
+| 8000 | 10.7% | 15.2% | 21.2% | 51.6% | 48.4% | 0.045 | 0.21 |
+| 14000 | 6.9% | 12.5% | 18.1% | 58.9% | 41.1% | 0.038 | 0.21 |
+| 20000 | 11.6% | 13.8% | 21.9% | 56.0% | 44.0% | 0.052 | 0.20 |
+| 23000 | 8.7% | 14.5% | 20.1% | 55.1% | 44.9% | 0.051 | 0.22 |
+| 25000 | 7.8% | 13.2% | 18.8% | 61.6% | 38.4% | 0.053 | 0.25 |
+
+APD pose and root are for the no-push condition. Full results for all 10
+checkpoints (including 5000, 11000 and 17000) are in the JSON reports.
+
+- No checkpoint after 3000 is clearly better. The rates move by a few points
+  with no trend, and median normalized jerk stays at 52 throughout (foot jerk
+  at 117-129). More training did not improve unconditional quality.
+- Most no-push "falls" come from low starts that stay low. The kneeling start
+  is stuck in 100% of samples, two crouch starts in about 40%, a limping-jog
+  start in 39% and a turning crouch in 23%. Every other upright start is at most 6%.
+  Robo-GPC reports 2.0%; its starts are not published.
+- None of the 4 crawl starts ever stands up: their stuck rate is 100% at every
+  checkpoint and in every condition. Some of this is crawling in place, which the
+  stuck rule cannot tell apart from lying still. Robo-GPC's Figure 7 shows
+  recovery from fallen states.
+- Diversity is low. With no push, root APD is 0.2-0.3 m, against Robo-GPC's
+  1.47 m: the prior mostly stays near its start. Pose APD, 0.04-0.06 m, uses a
+  different definition from Robo-GPC's 0.103 and is not directly comparable.
+- Push response: at 2.4 m/s, about 81% of upright rollouts never fall. GPC
+  reports 68% survival for its character model, so the protocols differ. At
+  9.8 m/s every rollout falls and 38-48% get back up. GPC reports more than 50%
+  survival, by a definition it doesn't spell out.
+
+Reports: `.amp/in/artifacts/stage2-quality/gpu*.json` in the orb workspace and
+`/root/quality/` on Vast 59352271. They are evaluation evidence only. No
+acceptance gate has been set.
+
 ## Launch commands (not yet run)
 
 Run on the GPU host at the commit that contains this file, after an accepted
