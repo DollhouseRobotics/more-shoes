@@ -256,8 +256,9 @@ environments and 64 steps per iteration per GPU:
 | --- | --- |
 | Baseline 03fde1a, one GPU, serial collection | about 10.7 |
 | 4 ranks, CUDA-graphed env terms, async collector | 2.52 |
-| Same, with one CUDA MPS daemon for all GPUs | 1.94 |
-| Same, with `env_groups=4` | 0.77 (about 0.95 wall average) |
+| Same, with one CUDA MPS daemon for all GPUs (not used, see below) | 1.94 |
+| Same plus MPS, with `env_groups=4` | 0.77 (about 0.95 wall average) |
+| `env_groups=4` without MPS (full run) | about 1.33 |
 
 - `RealEnv(cuda_graphs=True)` replays the encoder-feature and reward
   calculations and the reset-time `set_const` from CUDA graphs. Features and
@@ -280,7 +281,7 @@ environments and 64 steps per iteration per GPU:
 
 | Item | Value |
 | --- | --- |
-| Host | Vast 59332015, 4 x RTX 5090, MPS daemon at `/tmp/mpsall` |
+| Host | Vast 59332015, 4 x RTX 5090, no MPS (see below) |
 | Code | `fc3cde5` (rebased on `0c432b8`) |
 | Teacher | Stage 1.5 run `stage15-contact-8000-con1` checkpoint 3000, sha256 `7f657d97f2d4…6039`, status `stage1.5-candidate` |
 | Corpus | Five-dataset union, qpos `2b709396…`, qvel `637c6175…`, clips `370ce18e…` |
@@ -288,12 +289,21 @@ environments and 64 steps per iteration per GPU:
 | Budget | Unbounded (`--iterations 1000000000`; the transition ceiling stops it) |
 
 ```bash
-CUDA_MPS_PIPE_DIRECTORY=/tmp/mpsall/pipe torchrun --standalone --nproc-per-node 4 \
+torchrun --standalone --nproc-per-node 4 \
   -m gpc_mjlab.scripts.train_stage2 --motions /root/data/motions \
   --teacher /root/stage15_policy_0003000.pt --teacher-status stage1.5-candidate \
   --width 512 --run-dir runs/stage2-w512-s15c3000 --iterations 1000000000 \
   --set async_collect=true env_groups=4 export_workers=16 latest_interval=200
 ```
+
+The first launch ran under CUDA MPS. At iteration 290 (00:34:52 UTC) MPS
+reported a fatal GPU error on GPU 2, a CUDA illegal memory access in rank 2's
+trainer/collector pair, and tore down the job. The step-200 export was still
+in progress, so checkpoint 200 was never published. Standalone collectors without MPS
+on the same teacher and corpus ran clean well past the crash point: 140
+rollouts of 4096 envs (graphed and compiled), 110 graphed-only and 190 of
+1024 envs. The run was resumed from `resume.pt` at iteration 200 without MPS,
+with the same Miniverse run. The MPS fault has not been root-caused.
 
 ## Launch commands (not yet run)
 

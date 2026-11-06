@@ -17,8 +17,8 @@ Data-parallel training on several GPUs (one rank per GPU, 1024 environments
 and 1024-example minibatches per rank, averaged gradients):
   torchrun --standalone --nproc-per-node 4 -m gpc_mjlab.scripts.train_stage2 ... \\
     --set async_collect=true
-Start one CUDA MPS daemon for all GPUs first (nvidia-cuda-mps-control -d) so
-each rank's trainer and collector share the GPU concurrently (~23% faster).
+Do not run it under CUDA MPS: the first full run hit a fatal illegal memory
+access on one GPU after 290 iterations under MPS (see stage2-implementation.md).
 """
 
 from __future__ import annotations
