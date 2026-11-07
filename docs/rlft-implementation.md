@@ -176,3 +176,34 @@ Iteration 100: task reward 1.751, success 0.031, survival 0.992, velocity
 error 0.98 m/s, facing error 0.83 rad, KL to the base 0.28, training state
 preserved. Checkpoint 100 is ready as `tck_1c53133405774368a4c89abd88030ec1`
 (revision `brv_7127bd0d6a6b4c9bb9ab50034510f03b`).
+
+### Outcome (stopped at iteration 3802)
+
+The run crashed at 02:11 UTC on 2026-11-07, at iteration 3802 of 3814. The
+export worker's parity check for checkpoint 3800 could not create ONNX
+Runtime threads (`pthread_create` error 11). The container limits it to 1792
+processes and threads. Metric flush failures also rose near the end (20 in
+total), which suggests threads accumulated during the run; this was not
+confirmed. `drain_exports` re-raises export errors, so one failed export
+stopped training. Export failures should be retried like publish failures.
+The owner chose not to resume. The run was marked `stopped` after confirming
+that all 3879 metric samples were acknowledged. The host was destroyed, so
+`resume.pt` and the native checkpoints at 3500 and 3800 are gone.
+
+| Evaluation | Iteration 0 | Iteration 3800 |
+| --- | --- | --- |
+| Task reward per step | 1.273 | 2.528 |
+| Success rate | 0.070 | 0.516 (0.48–0.59 from 2600 to 3800) |
+| Survival over 8 s | 0.992 | 1.0 |
+| Velocity error | 0.87 m/s | 0.37 m/s |
+| Facing error | 1.33 rad | 0.23 rad |
+| KL to the base | 0 | 1.11 |
+
+Most of the gain came by about iteration 1900 (training task reward 2.50). Training-episode
+falls stayed near 0.1%, the value function explained about 92% of the return
+variance, and actuator saturation was about 0.1%. Every side evaluation
+preserved the training state. Iterations slowed from 6.7 s to 7.2 s over the
+run. All 37 published checkpoints (100–3700) are ready. The final checkpoint is
+3700, `tck_7b901ca1199b41389f89ccc8ceeea546` (revision
+`brv_27b9c949bbc2440891796d86bf9e20bc`), and the last numbered checkpoint is
+3500, `tck_7c8f4a92019542c6b9d9ea06d8b1e4da`.
