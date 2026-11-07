@@ -42,15 +42,15 @@ DATASETS = {
   ),
   "bones-15h-basic": (
     "dollhouserobotics/dollhouse-g1-bones-15hrs-basic",
-    "fe40832151f829f2cdb942b9af9f29b552a81604",
+    "940f7173f590eac9c71338ef507f66d1474a6c5b",
   ),
   "bones-advanced": (
     "dollhouserobotics/dollhouse-g1-bones-advanced",
-    "831bfecf5391f4bbd08129abd65ffa132cd77714",
+    "230a55803436e28c9f667ccdd75cff26428636e4",
   ),
   "bones-floor": (
     "dollhouserobotics/dollhouse-g1-bones-floor",
-    "7f05f58f15de83039c24fee5f9d54750e6bcd065",
+    "164c84a23bcb4218d815d6dd8c5b8c29d984f3a7",
   ),
   "g1-getups": (
     "dollhouserobotics/dollhouse-g1-getups",

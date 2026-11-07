@@ -646,6 +646,19 @@ the union of five private datasets, as Carlos requested, instead of the
 - `dollhouse-g1-getups` at `0079f8ca`
 - `dollhouse-g1-crawl` at `f13d344d`
 
+Decision (owner, 2026-11-07): remove erratic motion and retargeting snaps
+from the corpus for every stage from here on. The
+[motion-quality audit](motion-quality-audit.md) identified 380 clips, all of
+which are removed: involuntary convulsing, acted shaking and one-frame joint
+snaps of at least 1.5 rad. Its 1.0-1.5 rad review tier is kept. The new
+revisions pinned by `gpc-prepare-motions` are:
+- basic at `940f7173`, with 29 clips removed
+- advanced at `230a5580`, with 313 clips removed
+- floor at `164c84a2`, with 38 clips removed
+
+Getups and crawl are unchanged. Runs before this decision used the
+revisions listed above.
+
 The 15-hour basic set is a byte-identical subset of the 50-hour corpus. The
 advanced set excludes the 50-hour and floor clips, and floor excludes the four
 clips it shared with the basic set. Clip names must be unique across the
