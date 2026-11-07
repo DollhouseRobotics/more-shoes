@@ -48,10 +48,18 @@ NOMINAL = dict(
 )
 
 
+_BOUNDS: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+
+
 def _bounds(device) -> tuple[torch.Tensor, torch.Tensor]:
-  lo = torch.tensor([r[0] for v in RANGES.values() for r in v], device=device)
-  hi = torch.tensor([r[1] for v in RANGES.values() for r in v], device=device)
-  return lo, hi
+  """Context ranges, built once per device: no host-to-device copy per call,
+  so CUDA-graph-captured training updates can normalize context."""
+  key = str(device)
+  if key not in _BOUNDS:
+    lo = torch.tensor([r[0] for v in RANGES.values() for r in v], device=device)
+    hi = torch.tensor([r[1] for v in RANGES.values() for r in v], device=device)
+    _BOUNDS[key] = (lo, hi)
+  return _BOUNDS[key]
 
 
 def normalize_context(context: torch.Tensor) -> torch.Tensor:

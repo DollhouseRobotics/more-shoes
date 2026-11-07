@@ -6,9 +6,10 @@ Each ``--datasets`` key names a pinned private Hugging Face dataset revision in
 the pelvis origin; see docs/stage1-implementation.md). The default is the
 50-hour corpus alone. Several keys build their union into one prepared
 directory: clip names must be unique across datasets, categories are prefixed
-by the dataset key, and one source-group hash rule assigns the validation
-split for all of them, so a source group (a take and its mirror) never spans
-both splits, even across datasets.
+by the dataset key. Every clip is a training clip: the owner decision of
+2026-11-06 removed the held-out split (``VAL_PERCENT`` 0). The source-group
+hash rule is kept so a nonzero percentage would still keep a take and its
+mirror in one split.
 
 With one dataset ``--source`` is its download directory; with several each
 dataset downloads into ``--source/<key>``. Only the manifest and the packed
@@ -58,7 +59,7 @@ DATASETS = {
   ),
   "g1-crawl": ("dollhouserobotics/dollhouse-g1-crawl", "f13d344d6718156b6238523fba44e0209d44d8ef"),
 }
-VAL_PERCENT = 5
+VAL_PERCENT = 0  # no held-out split (owner decision 2026-11-06); earlier corpora used 5
 
 
 def sha256(path: Path) -> str:

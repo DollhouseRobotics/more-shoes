@@ -18,17 +18,21 @@ import platform
 import subprocess
 import sys
 import time
+from concurrent.futures import Future, ProcessPoolExecutor
 from dataclasses import fields
 from pathlib import Path
 
 import torch
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+from gpc_mjlab.rl.networks import Tracker
+from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import standing as S
-from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer
+from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, Stage1Trainer, build_kinematics
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
+from gpc_mjlab.tasks.tracking.rl.stage2_async import CTX, export_worker_init
 from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry, client
 
 ORGANIZATION_ID = "org_c31f7a5821b2428f9c242705f8962699"  # Dollhouse Robotics
@@ -135,6 +139,93 @@ def upload_bundle(archive: Path, key: str) -> dict:
   return json.loads(out.stdout)
 
 
+def export_policy_checkpoint(
+  run_dir: str,
+  motions: str,
+  example_names: list[str],
+  standing_poses: list[dict],
+  action_clip: float,
+  bundle_id: str,
+  job_id: str,
+  tracker_state: dict,
+  iteration: int,
+  native: str,
+  native_sha256: str,
+) -> tuple[dict, dict]:
+  """Export, parity-, closed-loop- and standing-check one saved tracker.
+
+  A pure function of the saved native policy state, so it runs inline or in a
+  background CPU process while training continues. Returns the publication
+  ledger record and the export metrics for the checkpoint's own step."""
+  run_dir_p = Path(run_dir)
+  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, G1.NUM_ACTIONS)
+  tracker.load_state_dict(tracker_state)
+  tracker.eval().requires_grad_(False)
+  kin, kin_torso = build_kinematics("cpu")
+  for k in (kin, kin_torso):
+    k.requires_grad_(False)
+  examples = MotionLibrary(Path(motions), "cpu", clip_names=example_names)
+  graph = E.InferenceGraph(tracker, kin_torso, examples, action_clip)
+  it = iteration
+  out = run_dir_p / "exports" / f"iter_{it:07d}"
+  info = E.build_bundle(
+    out,
+    graph,
+    examples,
+    bundle_id,
+    "GPC Stage 1 motion tracker",
+    {"iteration": it, "job": job_id, "native_sha256": native_sha256},
+    {"iteration": it},
+    embodiment_from=run_dir_p / "bundle" / "source" / "embodiment",
+  )
+  samples = []
+  gen = torch.Generator().manual_seed(it)
+  for i in range(32):
+    m = i % examples.num_clips
+    f = int(torch.randint(0, int(examples.lengths[m]), (1,), generator=gen))
+    s = examples.state(torch.tensor([m]), torch.tensor([f])).float()
+    s = s + 0.02 * torch.randn(s.shape, generator=gen)
+    samples.append(
+      (
+        s,
+        torch.randn(1, E.PAST_DIM, generator=gen),
+        torch.randn(1, 27, generator=gen),
+        torch.tensor([[float(i % 4 == 0)]]),
+        torch.tensor([m]),
+        torch.tensor([f]),
+      )
+    )
+  parity = E.parity(graph, Path(info["onnx"]), samples)
+  loop = E.closed_loop_check(out, examples, tracker, kin, kin_torso)
+  standing = [
+    S.standing_check(
+      out / "embodiment" / "robot.xml", standing_poses, tracker, kin_torso, action_clip, noisy
+    )
+    for noisy in (False, True)
+  ]
+  record = {
+    "step": it,
+    "label": f"iter-{it}",
+    "onnx": info["onnx"],
+    "onnx_sha256": info["onnx_sha256"],
+    "native": native,
+    "native_sha256": native_sha256,
+    "parity": parity,
+    "closed_loop": loop,
+    "standing": standing,
+  }
+  (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))
+  metrics = (
+    parity
+    | {
+      "export/closed_loop_success_rate": loop["success_rate"],
+      "export/closed_loop_max_action_diff": loop["max_abs_action_diff"],
+    }
+    | {k: v for s in standing for k, v in s["metrics"].items()}
+  )
+  return record, metrics
+
+
 class Stage1Run:
   def __init__(self, cfg: Stage1Cfg, motions: Path, run_dir: Path, device: str, name: str):
     self.cfg, self.motions, self.run_dir, self.device = cfg, Path(motions), Path(run_dir), device
@@ -148,6 +239,14 @@ class Stage1Run:
     self.binding = self._bind_miniverse()
     self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
     self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+    # Exports, parity, the native closed loop and the standing check take CPU
+    # minutes; background processes run them while training continues.
+    self.exporter: ProcessPoolExecutor | None = None
+    if cfg.export_workers > 0:
+      self.exporter = ProcessPoolExecutor(
+        cfg.export_workers, mp_context=CTX, initializer=export_worker_init, initargs=(2,)
+      )
+    self.exports: list[Future] = []
 
   def _standing_poses(self) -> list[dict]:
     """Standing-evaluation poses, chosen once from the corpus and fixed in the run dir."""
@@ -220,74 +319,54 @@ class Stage1Run:
     torch.save(self.trainer.resumable_state(), tmp)
     tmp.replace(path)
 
-  def policy_checkpoint(self) -> dict:
+  def policy_checkpoint(self) -> None:
+    """Save the native tracker, then export, check and publish it; metrics
+    are logged at the checkpoint's own step when its export finishes."""
     t, it = self.trainer, self.trainer.iteration
     native = self.run_dir / "checkpoints" / f"policy_{it:07d}.pt"
     native.parent.mkdir(exist_ok=True)
     torch.save(t.policy_state(), native)
-    graph = self._graph()
-    out = self.run_dir / "exports" / f"iter_{it:07d}"
-    info = E.build_bundle(
-      out,
-      graph,
-      self.examples,
+    self._submit_export(native, t.tracker.state_dict(), it)
+
+  def resubmit_unexported(self) -> None:
+    """Export native checkpoints up to the resumed iteration that never reached
+    the publication ledger, such as one whose background export was
+    interrupted with the process. Later ones are retrained and re-saved."""
+    known = {e["step"] for e in self.publisher.ledger}
+    for native in sorted((self.run_dir / "checkpoints").glob("policy_*.pt")):
+      state = torch.load(native, map_location="cpu", weights_only=False)
+      if state["iteration"] <= self.trainer.iteration and state["iteration"] not in known:
+        print(f"[export] resubmitting unpublished {native.name}", flush=True)
+        self._submit_export(native, state["tracker"], state["iteration"])
+
+  def _submit_export(self, native: Path, tracker_state: dict, it: int) -> None:
+    args = (
+      str(self.run_dir),
+      str(self.motions),
+      self.examples_names,
+      self.standing_poses,
+      self.cfg.action_clip,
       self.binding["bundle_id"],
-      "GPC Stage 1 motion tracker",
-      {"iteration": it, "job": self.job_id, "native_sha256": E.sha256(native)},
-      {"iteration": it},
-      embodiment_from=self.run_dir / "bundle" / "source" / "embodiment",
+      self.job_id,
+      {k: v.detach().cpu().clone() for k, v in tracker_state.items()},
+      it,
+      str(native),
+      E.sha256(native),
     )
-    samples = []
-    gen = torch.Generator().manual_seed(it)
-    for i in range(32):
-      m = i % self.examples.num_clips
-      f = int(torch.randint(0, int(self.examples.lengths[m]), (1,), generator=gen))
-      s = self.examples.state(torch.tensor([m]), torch.tensor([f])).float()
-      s = s + 0.02 * torch.randn(s.shape, generator=gen)
-      samples.append(
-        (
-          s,
-          torch.randn(1, E.PAST_DIM, generator=gen),
-          torch.randn(1, 27, generator=gen),
-          torch.tensor([[float(i % 4 == 0)]]),
-          torch.tensor([m]),
-          torch.tensor([f]),
-        )
-      )
-    parity = E.parity(graph, Path(info["onnx"]), samples)
-    loop = E.closed_loop_check(out, self.examples, t.tracker, t.kin, t.kin_torso)
-    standing = [
-      S.standing_check(
-        out / "embodiment" / "robot.xml",
-        self.standing_poses,
-        t.tracker,
-        t.kin_torso,
-        t.cfg.action_clip,
-        noisy,
-      )
-      for noisy in (False, True)
-    ]
-    record = {
-      "step": it,
-      "label": f"iter-{it}",
-      "onnx": info["onnx"],
-      "onnx_sha256": info["onnx_sha256"],
-      "native": str(native),
-      "native_sha256": E.sha256(native),
-      "parity": parity,
-      "closed_loop": loop,
-      "standing": standing,
-    }
-    (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))
+    if self.exporter is None:
+      self._finish_export(*export_policy_checkpoint(*args))
+    else:
+      self.exports.append(self.exporter.submit(export_policy_checkpoint, *args))
+
+  def _finish_export(self, record: dict, metrics: dict) -> None:
     self.publisher.submit(record)
-    return (
-      parity
-      | {
-        "export/closed_loop_success_rate": loop["success_rate"],
-        "export/closed_loop_max_action_diff": loop["max_abs_action_diff"],
-      }
-      | {k: v for s in standing for k, v in s["metrics"].items()}
-    )
+    self.log(metrics, record["step"])
+
+  def drain_exports(self, wait: bool = False) -> None:
+    """Publish finished background exports in step order; a failed export
+    stops the run visibly."""
+    while self.exports and (wait or self.exports[0].done()):
+      self._finish_export(*self.exports.pop(0).result())
 
   # --- loop ---------------------------------------------------------------------
   def log(self, metrics: dict, step: int) -> None:
@@ -336,15 +415,20 @@ class Stage1Run:
     if resume.exists():
       t.load_resumable(torch.load(resume, map_location=self.device, weights_only=False))
       print(f"[resume] iteration {t.iteration}, replay {t.replay.count}", flush=True)
+      self.resubmit_unexported()
     else:
       t0 = time.time()
       t.initial_fill()
       self.log(t.pop_stats() | {"time/initial_fill_s": time.time() - t0}, 0)
       self.evaluate()
     stop = min(iterations, cfg.max_iterations)
+    stop_request = self.run_dir / "STOP"
     while t.iteration < stop:
       t.train_iteration()
       it = t.iteration
+      if stop_request.exists():  # graceful stop: final evaluation, checkpoint and resume state
+        print(f"[stop] {stop_request} found at iteration {it}", flush=True)
+        stop = it
       if it % cfg.log_interval == 0:
         stats = t.pop_stats()
         self.log(stats, it)
@@ -367,9 +451,13 @@ class Stage1Run:
       if it % cfg.eval_interval == 0 or it == stop:
         self.evaluate()
       if it % cfg.checkpoint_interval == 0 or it == stop:
-        self.log(self.policy_checkpoint(), it)
+        self.policy_checkpoint()
       if it % cfg.resume_interval == 0 or it == stop:
         self.save_resumable()
+      self.drain_exports()
+    self.drain_exports(wait=True)
+    if self.exporter is not None:
+      self.exporter.shutdown()
     self.publisher.wait(3600)
     self.log(self.publisher.summary(), t.iteration)
     self.telemetry.close()

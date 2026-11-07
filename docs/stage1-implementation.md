@@ -186,6 +186,85 @@ limit warnings are expected at these budgets; constraint overflow is logged
 - Learning rate: cosine from 2e-4 to 6e-6 over 250,000 iterations, then
   constant, applied to all three optimizers.
 
+### Throughput (2026-11-07)
+
+These changes follow the systems lessons of BlinkMimic (`d264658`),
+InstantTrack v1.4 (`b9512a9`) and XMimic (`571715f`). They keep every
+specification setting: network widths, batch sizes, model batches, UTD,
+learning rates and losses are unchanged.
+
+- Each model batch and each actor-plus-critic update is captured once as a
+  CUDA graph (`GraphedUpdate`) and replayed, including replay sampling,
+  forward, backward, clipping and the Adam step. Adam is fused and
+  capturable, with the scheduled learning rate held in a device tensor.
+  Three eager warm-up calls run first; they compile the kernels.
+- Replay sampling reads only device-side bounds (`Replay.count_t`). Model
+  windows come from `sample_windows_fixed`: it draws 2B + 64 uniform
+  candidates and keeps the first B that stay inside one segment, using a
+  stable sort. Windows that fail the check get zero loss weight; in practice
+  `model/valid_window_fraction` is 1.
+- The 8-step model rollout is compiled together with the imagined step.
+- The two large MLPs, the decoder and the dynamics model, run under bf16
+  autocast inside the training updates. Everything else stays FP32:
+  - the encoder and FSQ, so training assigns the same codes as the FP32
+    deployment graph;
+  - the critic, whose x100 value scale bf16 would quantize, and the failure
+    head;
+  - kinematics, rewards, state composition, losses and optimizer state;
+  - collection, evaluation, export and deployment.
+
+  `bf16=false` restores FP32.
+- Training and evaluation environments replay their encoder features,
+  rewards and reset-time `set_const` from CUDA graphs, which give bitwise
+  equal results (`RealEnv(cuda_graphs=True)`, introduced for Stage 2).
+- Metrics stay on the device until the log interval; `pop_stats` reads them
+  back in one transfer. Phase timings synchronize only on the first iteration
+  of each log interval. `throughput/iterations_per_s` is measured over the
+  whole interval.
+- Policy-checkpoint export, ONNX parity, the native closed loop and the
+  standing check run in `export_workers` background CPU processes, and
+  training continues meanwhile. Their metrics are logged at the checkpoint's
+  own step when the export finishes; publication is unchanged.
+- An evaluation now costs 10.4 s and the resumable save 8.3 s for its 5.6 GB
+  replay. Evaluation therefore runs every 500 iterations (was 250) and the
+  resumable state is saved every 1000 (was 250).
+- Creating `<run-dir>/STOP` ends a run gracefully. It finishes the current
+  iteration, then runs the final evaluation, policy checkpoint and resumable
+  save, waits for exports and publication, and exits. Remove the file before
+  resuming.
+
+Measured on Vast 59543420 (one RTX 5090, EPYC 7542, 16 vCPU) on the
+four-dataset corpus with `Stage1Cfg` defaults. Each figure is the mean of 20
+iterations after warm-up and graph capture; scratch probes, not committed:
+
+| Phase | Before (a299be8) | After |
+| --- | --- | --- |
+| Iteration | 2.45 s | 0.336 s (7.3x) |
+| Collection, 2.5 vector steps | 0.43 s | 0.11 s |
+| World model, 10 batches | 1.47 s | 0.078 s |
+| Actor and critic | 0.66 s | 0.15 s |
+| Evaluation (512 clips, 500 steps) | 59.3 s | 10.4 s |
+| Initial 64-step fill | 18.8 s | 4.0 s |
+| Peak GPU memory | 20.9 GB | 16.2 GB |
+
+The old code ran at 1.06 s per iteration on the full-run host and 2.05 s on
+the validation host. That variation shows it was bound by host-side launches.
+After the change the updates are compute-bound at the specification widths.
+A collection step costs 43 ms: 9 ms of physics, 17 ms of reset (8.6 ms of
+it MuJoCo Warp `set_const` over all worlds) and the rest bookkeeping.
+
+The remaining speed of BlinkMimic, InstantTrack and XMimic comes from
+algorithm and size changes, which this implementation does not adopt:
+- a 3 x 1024 world model;
+- 5 model batches and learning rate 4e-4;
+- an imagined batch of 2048 with a 4x policy learning rate;
+- Muon, a policy EMA, mirror augmentation, failure-focused and
+  evaluation-guided resets, and a contact reward;
+- collection and model updates overlapped on side streams, with
+  one-iteration-stale policies.
+
+All of these were tuned on 40 LAFAN1 clips (2.45 h), not on this corpus.
+
 ### Evaluation, preservation and resume
 
 - Evaluation uses a separate MJLab environment (training physics

@@ -104,9 +104,15 @@ def capture_set_const(env: ManagerBasedRlEnv) -> None:
   sim.recompute_constants = recompute
 
 
+_OFFSETS: dict[str, torch.Tensor] = {}
+
+
 def reference_window(lib: MotionLibrary, clip: torch.Tensor, frame: torch.Tensor):
   """Current reference state and its +1..+10 frames (encoder padding past the end)."""
-  offsets = torch.tensor(FUTURE_OFFSETS, device=frame.device)
+  key = str(frame.device)
+  if key not in _OFFSETS:  # built once: no host copy inside captured updates
+    _OFFSETS[key] = torch.tensor(FUTURE_OFFSETS, device=frame.device)
+  offsets = _OFFSETS[key]
   return lib.state(clip, frame), lib.state(clip[..., None], frame[..., None] + offsets)
 
 
