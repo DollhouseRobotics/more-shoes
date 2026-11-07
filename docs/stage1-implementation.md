@@ -537,3 +537,20 @@ Pre-launch runtime checks (host CPU, real union corpus, 300 random clips,
 | Gradient | d(foot slip)/d(base vx) = -0.1202 (expected -0.12), all finite |
 | Lifted feet | Raising those frames by 0.1 m gives zero penalty and zero contact |
 | Training smoke | 16 envs, 4 iterations on the union corpus. Miniverse run `trn_f9e6e16792ce48f8a75771425ba5d08a`; checkpoint 4 ready (`tck_c1483b05…`, `brv_fae347da…`), parity 3e-8. `real/reward_foot_slip` -0.011, `real/foot_slip_speed` 0.15 m/s, no non-finite metric, preservation 1 at evaluations 0, 2 and 4 |
+
+## Throughput changes: runtime checks (2026-11-07)
+
+All checks ran on Vast instance 59543420 (one RTX 5090, driver 595.84, EPYC
+7542 with 15.4 CPUs of quota), at commit `871bb9b` on branch
+`stage1-throughput`. The corpus is the four-dataset union with no split,
+prepared qpos sha256 recorded in the run provenance. The probes were
+scratch scripts and are not committed.
+
+| Check | Result |
+| --- | --- |
+| bf16 versus FP32 gradients | 30 FP32 iterations, then the same batches with and without autocast, two seeds. Cosine similarity is at least 0.99994 for the world model, tracker and critic, and 0.996 and 0.99999 for the encoder. Model loss, imagined return and critic loss agree to 4 or 5 digits. An FP32 rerun is bitwise identical. With the encoder under bf16 too, the encoder cosine fell to 0.980 on one seed, which is why the encoder and FSQ stay FP32 |
+| Graphed updates | Capture succeeds at the first iteration for model updates and at the fourth for actor and critic updates. Metrics at iteration 45 match the old code's within run-to-run noise (model loss 5.39 against 5.28, imagined return 75.1 against 75.9). `model/valid_window_fraction` is 1 |
+| Smoke run | `gpc-train-stage1 --motions /root/data/motions --run-dir runs/smoke-speed --iterations 40 --set eval_interval=20 checkpoint_interval=20 resume_interval=20`, then the same command resumed with `--iterations 80` and `--iterations 400`. Miniverse run `trn_88c518a191e0448c8dcc58b73902f8d5`. Iterations take 0.365 s. `eval/training_state_preserved` is 1 at all eight evaluations |
+| Background export | Exports finish 83 to 94 s after each native checkpoint while training continues. Parity is at most 3e-7 on targets, with zero code mismatches. The closed-loop exported action differs from the training code by at most 6e-7 |
+| Resume | Restarting after an interrupt resumes the same Miniverse run (`[resume] iteration 40, replay 164`). Pending publications are retried. A native checkpoint whose export was cut off (iteration 80) is re-exported on the next start. With the inductor cache warm, compilation and capture take about 40 s instead of 11 minutes |
+| Graceful stop | `touch runs/smoke-speed/STOP` at iteration 100 stops the run at 101. It then runs the final evaluation, exports and publishes checkpoint 101, and exits 0 once checkpoints 20, 40, 60, 100 and 101 are ready |
