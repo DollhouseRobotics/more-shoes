@@ -175,6 +175,8 @@ class CheckpointPublisher:
         entry["status"] = "failed"
         entry["error"] = repr(error)
         print(f"[publish] step {entry['step']} failed: {error!r}", flush=True)
+        with self.cv:  # retry after the others so one failure cannot block them
+          self.queue.append(self.queue.pop(0))
         time.sleep(min(300, 30 * entry["attempts"]))
       with self.lock:
         self._save()
