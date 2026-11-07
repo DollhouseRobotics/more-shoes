@@ -10,6 +10,7 @@ Miniverse run and spool; it never creates a second run.
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import importlib.metadata as md
 import json
@@ -223,6 +224,10 @@ def export_policy_checkpoint(
     }
     | {k: v for s in standing for k, v in s["metrics"].items()}
   )
+  # The closed-loop check's local controller class forms a reference cycle that
+  # holds its ONNX Runtime session and threads; long-lived export workers rarely
+  # run a full collection, so free them here (the four-dataset worker reached 775).
+  gc.collect()
   return record, metrics
 
 
