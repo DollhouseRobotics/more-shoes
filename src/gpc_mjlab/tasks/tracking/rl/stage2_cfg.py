@@ -51,6 +51,8 @@ class Stage2Cfg:
   flush_seconds: float = 20.0
   seed: int = 1
   eval_seed: int = 12345
+  quality_interval: int = 1000  # unconditional quality evaluation (stage2_quality); 0 disables
+  quality_seeds: int = 2  # seeds 0..n-1, same starts and push directions at every checkpoint
   example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse start poses
   demo_seeds: int = 8  # Miniverse sampler-seed choices
   # --- Choices: throughput (no effect on the recipe's data or updates) ------

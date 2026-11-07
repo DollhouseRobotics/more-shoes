@@ -36,6 +36,7 @@ from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp import rewards as R
 from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
+from gpc_mjlab.tasks.tracking.rl import stage2_quality as Q
 from gpc_mjlab.tasks.tracking.rl.real_env import RealEnv
 from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, build_kinematics, evaluation_clips
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
@@ -298,7 +299,7 @@ class Stage2Trainer:
     """``collect=False`` leaves expert collection to collector processes;
     ``evaluate=False`` builds no evaluation environment (non-zero ranks)."""
     cfg.validate()
-    self.cfg, self.device = cfg, device
+    self.cfg, self.device, self.motions = cfg, device, Path(motions)
     self.rank, self.world_size = dist_world()
     torch.manual_seed(cfg.seed)
     self.collector = Collector(cfg, motions, teacher, device, cfg.num_envs) if collect else None
@@ -519,7 +520,7 @@ class Stage2Trainer:
     return torch.tensor([s == "val" for s in self.eval_split], device=self.device)
 
   @torch.no_grad()
-  def evaluate(self) -> tuple[dict[str, float], dict, dict]:
+  def evaluate(self, quality: bool = False) -> tuple[dict[str, float], dict, dict]:
     """Held-out token loss and closed-loop generation in the separate eval env.
 
     1. Teacher-driven rollouts (no action noise) from frame 0 of each eval clip
@@ -529,6 +530,9 @@ class Stage2Trainer:
        nucleus sampling. A generation fails when the pelvis falls below
        ``fall_height_m``; SuperMimic reference failures and tracking errors
        against the clip are diagnostics (the prior sees no reference).
+    3. With ``quality``, the paper-style unconditional evaluation
+       (``stage2_quality``) in its own environment, as ``quality/*`` means
+       over ``quality_seeds`` seeds.
     The global RNG is forked and the training-state fingerprint compared.
     """
     cfg = self.cfg
@@ -540,12 +544,48 @@ class Stage2Trainer:
       torch.manual_seed(cfg.eval_seed)
       metrics |= self._eval_teacher_labels()
       metrics |= self._eval_generation()
+      if quality:
+        metrics |= self._eval_quality()
     after = self.fingerprint()
     metrics["eval/training_state_preserved"] = float(before == after)
     metrics["eval/teacher_unchanged"] = float(
       self.teacher_digest() == self.teacher_info["tracker_digest"]
     )
     return metrics, before, after
+
+  def _eval_quality(self) -> dict[str, float]:
+    """Robo-GPC/GPC unconditional sampling at the default protocol of
+    ``gpc-evaluate-stage2-quality`` (32 starts x 8 samples, 20 s, free and
+    2.4/9.8 m/s pushes), scalar metrics averaged over seeds."""
+    cfg, sums, counts = self.cfg, {}, {}
+    t0 = time.perf_counter()
+    for seed in range(cfg.quality_seeds):
+      traj = Q.rollouts(
+        self.prior,
+        self.teacher,
+        self.kin,
+        self.kin_torso,
+        self.motions,
+        self.device,
+        starts=32,
+        samples=8,
+        pushes=(2.4, 9.8),
+        seconds=20.0,
+        push_s=4.0,
+        top_p=cfg.top_p,
+        temperature=cfg.temperature,
+        action_clip=cfg.action_clip,
+        gamma=cfg.gamma,
+        seed=seed,
+      )
+      for cond, m in Q.metrics(traj).items():
+        for k, v in m.items():
+          if isinstance(v, float) and math.isfinite(v):
+            key = f"quality/{cond}/{k}"
+            sums[key] = sums.get(key, 0.0) + v
+            counts[key] = counts.get(key, 0) + 1
+    out = {k: v / counts[k] for k, v in sums.items()}
+    return out | {"quality/seconds": time.perf_counter() - t0}
 
   def _eval_teacher_labels(self) -> dict[str, float]:
     cfg, env = self.cfg, self.eval_env

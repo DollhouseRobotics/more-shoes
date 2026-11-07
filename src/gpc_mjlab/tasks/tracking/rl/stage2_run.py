@@ -348,7 +348,14 @@ class Stage2Run:
       record = {"iteration": iteration, "before": before, "after": after}
       f.write(json.dumps(record | {"preserved": before == after}) + "\n")
     self.log(metrics, iteration)
-    shown = ("heldout_val/token_cross", "gen_val/surv", "gen_val/code_match", "eval/")
+    shown = (
+      "gen_train/surv",
+      "gen_train/code_match",
+      "quality/free/upright/full/fall_stuck",
+      "quality/push_9.8mps/upright/full/recovered",
+      "quality/free/upright/10s/apd_root",
+      "eval/",
+    )
     print(
       f"[eval] it={iteration} "
       + " ".join(f"{k}={v:.4g}" for k, v in sorted(metrics.items()) if k.startswith(shown)),
@@ -356,11 +363,12 @@ class Stage2Run:
     )
 
   def evaluate(self) -> None:
-    t = self.trainer
+    t, q = self.trainer, self.cfg.quality_interval
+    quality = q > 0 and t.iteration % q == 0
     if self.evaluator is not None:
-      self.evaluator.submit(t.iteration, t.prior)
+      self.evaluator.submit(t.iteration, t.prior, quality)
       return
-    metrics, before, after = t.evaluate()
+    metrics, before, after = t.evaluate(quality)
     self._log_evaluation(t.iteration, metrics, before, after)
 
   def poll_evaluations(self, block: bool = False) -> None:
@@ -441,7 +449,8 @@ class Stage2Run:
         numbered = it % cfg.checkpoint_interval == 0 or it == stop
         latest = it % cfg.latest_interval == 0 or it == stop
         if self.main:
-          if it % cfg.eval_interval == 0 or it == stop:
+          q = cfg.quality_interval
+          if it % cfg.eval_interval == 0 or it == stop or (q > 0 and it % q == 0):
             self.evaluate()
           self.poll_evaluations()
           if numbered or latest:

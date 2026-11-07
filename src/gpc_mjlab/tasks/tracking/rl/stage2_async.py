@@ -160,10 +160,10 @@ def evaluator_main(cfg_dict, motions, teacher, device, in_q, out_q):
   t = Stage2Trainer(cfg, Path(motions), Path(teacher), device, collect=False)
   out_q.put(("ready", None))
   while (msg := in_q.get()) is not None:
-    iteration, prior_state = msg
+    iteration, prior_state, quality = msg
     t.prior.load_state_dict(prior_state)
     t.iteration = iteration
-    metrics, before, after = t.evaluate()
+    metrics, before, after = t.evaluate(quality)
     out_q.put(("eval", (iteration, metrics, before, after)))
 
 
@@ -180,9 +180,9 @@ class AsyncEvaluator:
     assert kind == "ready"
     self.outstanding = 0
 
-  def submit(self, iteration: int, prior: torch.nn.Module) -> None:
+  def submit(self, iteration: int, prior: torch.nn.Module, quality: bool = False) -> None:
     state = {k: v.detach().cpu().clone() for k, v in prior.state_dict().items()}
-    self.in_q.put((iteration, state))
+    self.in_q.put((iteration, state, quality))
     self.outstanding += 1
 
   def poll(self, block: bool = False):

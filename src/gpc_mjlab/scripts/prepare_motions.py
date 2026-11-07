@@ -58,7 +58,7 @@ DATASETS = {
   ),
   "g1-crawl": ("dollhouserobotics/dollhouse-g1-crawl", "f13d344d6718156b6238523fba44e0209d44d8ef"),
 }
-VAL_PERCENT = 5
+VAL_PERCENT = 0  # owner decision 2026-11-06: every stage trains on all data, no held-out split
 
 
 def sha256(path: Path) -> str:

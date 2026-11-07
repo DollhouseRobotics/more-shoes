@@ -309,19 +309,20 @@ def select_examples(
   max_s: float = 12.0,
   max_total: int = 16,
 ) -> list[str]:
-  """Deterministic held-out switcher references: per category, the first
-  non-mirrored validation clips of 4-12 s by name hash.
+  """Deterministic switcher references: per category, the first non-mirrored
+  clips of 4-12 s by name hash, from the validation split when the corpus has one.
 
   At most ``max_total`` (the controller source must stay under 64 KiB): every
   category's first clip comes before any category's second."""
   clips = json.loads((Path(motions) / "clips.json").read_text())
+  split = "val" if any(c["split"] == "val" for c in clips) else "train"
   ranked = []
   for category in sorted({c["category"] for c in clips}):
     pool = [
       c["name"]
       for c in clips
       if c["category"] == category
-      and c["split"] == "val"
+      and c["split"] == split
       and not c["mirror"]
       and min_s * POLICY_HZ <= c["frames"] <= max_s * POLICY_HZ
     ]

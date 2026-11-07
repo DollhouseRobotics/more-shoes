@@ -669,8 +669,10 @@ Decision (owner, 2026-11-06): from here on, every stage trains on all of the
 data, with no held-out split. Evaluation clips and starting states come from
 the training corpus. Runs before this decision (Stage 1, Stage 1.5
 `stage15-contact-8000-con1` and the Stage 2 width-512 and width-1024 runs) used
-a 5% source-group validation split, and the code still applies it
-(`VAL_PERCENT` in `prepare_motions.py`) until it is changed.
+a 5% source-group validation split. Since 2026-11-07, `prepare_motions.py`
+sets `VAL_PERCENT = 0`, so newly prepared corpora mark every clip `train`.
+Evaluation clips and Miniverse switcher references then come from the
+training clips.
 
 Record source IDs, retargeting, filtering and retained clips in a versioned
 manifest. The dataset revision and filtering thresholds remain to be recorded.

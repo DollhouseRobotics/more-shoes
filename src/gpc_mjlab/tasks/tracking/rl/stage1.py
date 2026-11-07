@@ -55,10 +55,13 @@ def build_kinematics(device: str) -> tuple[Kinematics, Kinematics]:
 
 
 def evaluation_clips(lib_dir: Path, count: int) -> list[str]:
-  """Deterministic half validation / half training clip selection by name."""
+  """Deterministic clip selection by name: half validation and half training
+  clips for a corpus with a validation split, else all from the training clips."""
   clips = json.loads((Path(lib_dir) / "clips.json").read_text())
   out = []
-  for split, n in (("val", count - count // 2), ("train", count // 2)):
+  has_val = any(c["split"] == "val" for c in clips)
+  groups = (("val", count - count // 2), ("train", count // 2)) if has_val else (("train", count),)
+  for split, n in groups:
     names = sorted(c["name"] for c in clips if c["split"] == split and c["frames"] > POLICY_HZ)
     stride = max(1, len(names) // max(n, 1))
     out += names[::stride][:n]
