@@ -438,6 +438,54 @@ Reports: `.amp/in/artifacts/stage2-quality/gpu*.json` in the orb workspace and
 `/root/quality/` on Vast 59352271. They are evaluation evidence only. No
 acceptance gate has been set.
 
+## Full run without bones-advanced (launched 2026-11-07)
+
+Owner decision: train on the motion-quality-filtered corpus (commit `4e5e00c`
+dataset pins) without bones-advanced, which needs fixing first; the corpus
+is 31.47 h, all training data (no split). Teacher
+`stage15_policy_0003000.pt` (`stage1.5-candidate`), width 1024, unbounded
+iterations, on Vast 59505105 (4x RTX 5090) at `c9012a8`, Miniverse run
+`trn_0e4f34acecad44f89aa269692456828b`:
+
+```bash
+torchrun --standalone --nproc-per-node 4 -m gpc_mjlab.scripts.train_stage2 \
+  --motions /root/data/motions --teacher /root/stage15_policy_0003000.pt \
+  --teacher-status stage1.5-candidate --width 1024 \
+  --run-dir runs/stage2-w1024-noadv --iterations 1000000000 \
+  --set async_collect=true env_groups=4 export_workers=16 latest_interval=200
+```
+
+The 40-iteration smoke run (`runs/stage2-smoke-noadv`, all intervals 20)
+before it showed: all four ranks training (prior loss 4.6 to 3.26),
+`eval/training_state_preserved=1` and `eval/teacher_unchanged=1` at 0, 20
+and 40, checkpoints 20 and 40 published `ready`, 12 switcher starts drawn
+from train clips, and one in-training quality evaluation taking 130 s
+(192 s for the first, including setup), well within a 1000-iteration interval.
+
+Metric flushes fail intermittently with HTTP 400 `private RRD query failed`
+on RRD layer finalize. Repeated single-metric probe runs failed about one in
+three times regardless of metric name, and the smoke run's 85 KB layer never
+committed in 15 attempts. This is a Miniverse server fault: metrics remain in
+`metrics.jsonl` and the SDK spool and are retried, and checkpoint
+publication is unaffected.
+
+### Plateau rule
+
+Training stops once both hold (owner asked to stop at plateau; thresholds
+are ours, calibrated on the earlier width-1024 run, whose 200-iteration loss
+drop over 5000 iterations was 0.90 % at 20000 and 0.53 % at 25400):
+
+- Quality: from iteration 10000, the 3-evaluation moving average of each
+  primary metric over the last 5 quality evaluations is not better than its
+  best earlier value by more than the tolerance: free and 2.4 m/s upright
+  fall/stuck rate (0.02), 9.8 m/s upright recovered rate (0.03), free upright
+  10 s root APD (0.02 m) and free normalized jerk median (2.0).
+- Loss: the 200-iteration mean of `prior/loss` dropped by less than 1 %
+  relative to 5000 iterations earlier.
+
+On plateau the run is interrupted, its Miniverse run marked stopped, the
+checkpoints and run records copied off the host and the host destroyed.
+
 ## Launch commands (not yet run)
 
 Run on the GPU host at the commit that contains this file, after an accepted
