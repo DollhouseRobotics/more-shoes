@@ -1147,3 +1147,31 @@ gpc source defines this task.
 
 Engineering choices and runs are recorded in
 [crouch-implementation.md](crouch-implementation.md).
+
+## Safe-Fall CoLA RLFT on the Stage 2 prior
+
+Decision (owner, 2026-11-08): implement the Robo-GPC Safe-Fall task on the
+frozen Stage 2 prior, with the joystick-rollout start states recorded from
+the latest trained joystick CoLA (run `rlft-cola-s2noadv-23000`, checkpoint
+2500, on Stage 2 `stage2-w1024-noadv` checkpoint 23000), trained on a single
+Vast RTX 4090 or 5090, whichever is cheaper with decent network.
+
+| Component | Selected contract | Source |
+| --- | --- | --- |
+| Policy | Frozen Stage 2 prior and decoder; CoLA adapters (joystick RLFT rank, alpha and initialization) FiLM-conditioned on the task input | RG §3.1, A.4; joystick RLFT |
+| Adapter task input | Five newest frames of torso orientation, torso/pelvis/head heights, pelvis linear velocity and torso angular velocity; the prior keeps its proprioceptive input | RG A.4 |
+| Starts | Random archive time with root pose, velocity and joint perturbations; 50% replaced by joystick-rollout states (standing, moving, disturbed); archive supplies starts only | RG A.4 |
+| Corpus | The prior's corpus: bones-15h-basic, bones-floor, g1-getups, g1-crawl at the filtered revisions | RG A.4 ("full motion dataset"), Decision |
+| Reward | Table 4 terms, weights and thresholds; impact weights ramp up from 0.0002, 0.0004, 0.0004 | RG Table 4 |
+| KL | 0.05 times KL(adapted ‖ unconditioned prior) | RG A.4, Eq. 5 |
+| Envs and PPO | 4096 envs; otherwise the joystick RLFT PPO settings | RG A.4; joystick RLFT |
+| Evaluation | Pre-fall state, push 0.6 or 1.0 m/s in four directions or none, then the controller; peak floor contact force against damping mode | RG §4.4 |
+
+The paper gives no reward kernels, lying gate, frames, impact-ramp length,
+episode length, termination, perturbation magnitudes or training budget.
+Our choices are recorded in
+[safe-fall-implementation.md](safe-fall-implementation.md): 5 s bootstrapped
+episodes without fall termination with episode clocks staggered at start
+(owner decision 2026-11-08, after synchronized resets in the first run), the Stage 1 reset perturbations, a
+500-iteration linear impact ramp, clean task observations, and a budget of
+at most 2000 iterations (262 M transitions) with a plateau stop.

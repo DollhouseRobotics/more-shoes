@@ -36,6 +36,9 @@ gpc-train-rlft = "gpc_mjlab.scripts.train_rlft:main"
 gpc-check-miniverse-rlft = "gpc_mjlab.scripts.check_miniverse_rlft:main"
 gpc-train-crouch = "gpc_mjlab.scripts.train_crouch:main"
 gpc-check-miniverse-crouch = "gpc_mjlab.scripts.check_miniverse_crouch:main"
+gpc-collect-safe-fall-starts = "gpc_mjlab.scripts.collect_safe_fall_starts:main"
+gpc-train-safe-fall = "gpc_mjlab.scripts.train_safe_fall:main"
+gpc-check-miniverse-safe-fall = "gpc_mjlab.scripts.check_miniverse_safe_fall:main"
 
 [project.entry-points."mjlab.tasks"]
 gpc_mjlab = "gpc_mjlab.tasks"

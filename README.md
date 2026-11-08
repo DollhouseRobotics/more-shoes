@@ -69,6 +69,10 @@ Joystick RLFT (CoLA command adapters on the frozen Stage 2 prior) is
 implemented; see [docs/rlft-implementation.md](docs/rlft-implementation.md).
 A crouch CoLA on the same prior (`gpc-train-crouch`) is recorded in
 [docs/crouch-implementation.md](docs/crouch-implementation.md).
+
+Robo-GPC's Safe-Fall task (CoLA adapters that lower the robot to a settled
+lying pose with limited floor impacts) is implemented on the same frozen
+prior; see [docs/safe-fall-implementation.md](docs/safe-fall-implementation.md).
 Finite validation budgets, datasets and remaining porting decisions must be
 settled before launching training. A short validation run must establish
 correctness before full training.
