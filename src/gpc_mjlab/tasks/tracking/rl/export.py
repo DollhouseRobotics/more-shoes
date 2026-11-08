@@ -450,12 +450,22 @@ def build_bundle(
   )
 
 
+def ort_session(onnx_path: Path):
+  """CPU session sized to the caller's torch thread budget (two in export workers).
+
+  ONNX Runtime's default spawns one intra-op thread per host core, which on a
+  64-core host oversubscribes the container's CPU quota and slows training."""
+  import onnxruntime as ort
+
+  opts = ort.SessionOptions()
+  opts.intra_op_num_threads = opts.inter_op_num_threads = torch.get_num_threads()
+  return ort.InferenceSession(str(onnx_path), opts, providers=["CPUExecutionProvider"])
+
+
 @torch.no_grad()
 def parity(graph: InferenceGraph, onnx_path: Path, samples: list[tuple]) -> dict[str, float]:
   """Max absolute native/ONNX Runtime differences per output over ``samples``."""
-  import onnxruntime as ort
-
-  sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+  sess = ort_session(onnx_path)
   graph = graph.cpu().eval()
   worst = {n: 0.0 for n, _ in OUTPUTS}
   code_mismatch = 0
@@ -520,7 +530,6 @@ def closed_loop_check(
   history) is recomputed and compared with the exported action.
   """
   import mujoco
-  import onnxruntime as ort
 
   from gpc_mjlab.tasks.tracking.mdp import rewards as R
 
@@ -530,9 +539,7 @@ def closed_loop_check(
   spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0.0, 0.0, 0.05])
   model = spec.compile()
   data = mujoco.MjData(model)
-  sess = ort.InferenceSession(
-    str(bundle_dir / "models" / "tracker.onnx"), providers=["CPUExecutionProvider"]
-  )
+  sess = ort_session(bundle_dir / "models" / "tracker.onnx")
 
   class Model:
     def run(self, feeds):

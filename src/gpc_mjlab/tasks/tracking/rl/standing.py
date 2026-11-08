@@ -35,14 +35,16 @@ FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 
 
 def quiet_poses(motions: Path, count: int = 5) -> list[dict]:
-  """Center frames of the quietest upright 1 s windows of ``count`` validation clips."""
+  """Center frames of the quietest upright 1 s windows of ``count`` clips:
+  validation clips when the corpus has a split, otherwise any clip."""
   motions = Path(motions)
   clips = json.loads((motions / "clips.json").read_text())
+  split = "val" if any(c["split"] == "val" for c in clips) else "train"
   qpos = np.load(motions / "qpos.npy", mmap_mode="r")
   qvel = np.load(motions / "qvel.npy", mmap_mode="r")
   cands = []
   for c in clips:
-    if c["split"] != "val" or c["frames"] < POLICY_HZ + 1:
+    if c["split"] != split or c["frames"] < POLICY_HZ + 1:
       continue
     v = np.asarray(qvel[c["offset"] : c["offset"] + c["frames"]])
     speed = np.sqrt((v[:, 6:] ** 2).mean(1) + (v[:, 0:3] ** 2).sum(1))

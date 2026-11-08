@@ -519,6 +519,26 @@ batch scope and the operational definition of UTD 0.4 must be settled before
 implementation. In particular, alternating two and three collection steps is
 an existing-code interpretation, not a confirmed paper-exact requirement.
 
+### Stage 1 throughput decisions (2026-11-07)
+
+Carlos asked to bring the Stage 1 trainer to the speed of the SuperMimic
+derivatives BlinkMimic, InstantTrack and XMimic. These are our engineering
+adaptations, not SuperMimic settings:
+
+- Training updates replay from CUDA graphs. The calculation does not change.
+- The decoder and dynamics MLPs train under bf16 autocast. The encoder, FSQ,
+  critic, failure head, kinematics, rewards and all inference stay FP32.
+- Policy-checkpoint export and its checks run in background processes.
+- Evaluation runs every 500 iterations and the resumable save every 1000.
+
+Every value in the tables above is unchanged. The derivatives' algorithm and
+size changes are not adopted: a 3 x 1024 world model, 5 model batches,
+learning rate 4e-4, a 2048 imagined batch with a 4x policy learning rate,
+Muon, a policy EMA, mirror augmentation, failure-focused and
+evaluation-guided resets, a contact reward, and stale-policy stream overlap.
+They were tuned on 40 LAFAN1 clips. Adopting any of them needs a separate
+decision and a matched comparison on our corpus.
+
 ## Motion and reset-start sampling
 
 Use SuperMimic's return-based reset sampler. This selects reference motions and
@@ -673,6 +693,17 @@ a 5% source-group validation split. Since 2026-11-07, `prepare_motions.py`
 sets `VAL_PERCENT = 0`, so newly prepared corpora mark every clip `train`.
 Evaluation clips and Miniverse switcher references then come from the
 training clips.
+
+The code applies that decision from 2026-11-07: `VAL_PERCENT` is 0. Without
+validation clips, evaluation, switcher references and standing poses come from
+the training clips, and the world-model error is measured on all evaluation
+rollouts, which never enter replay.
+
+Recorded change of scope, 2026-11-07: the next Stage 1 run trains on the union
+of four datasets, as Carlos requested: `bones-15h-basic`, `bones-floor`,
+`g1-getups` and `g1-crawl`, at the revisions pinned then (15h basic `fe408321…`,
+floor `7f05f58f…`, before the later corpus cleanup). The advanced set is
+not included. Training uses all 11,324 clips (31.6 h) with no held-out split.
 
 Record source IDs, retargeting, filtering and retained clips in a versioned
 manifest. The dataset revision and filtering thresholds remain to be recorded.
