@@ -145,7 +145,7 @@ not been checked this way.
 | Item | Value |
 | --- | --- |
 | Host | Vast 59443744 (offer 59328127): 1 × RTX 4090, EPYC 7302, 125 GB RAM, about 800/830 Mb/s, $0.37/h; cheapest verified 4090/5090 with ≥500/200 Mb/s at launch |
-| Code | `e21d2e8` plus the telemetry fix `b5d247c` |
+| Code | Local `e21d2e8` plus the telemetry fix `b5d247c`, pushed after rebasing as `67e38f5` and `b681b3d` |
 | Prior | Stage 2 width-1024 run `stage2-w1024-s15c3000` numbered checkpoint 19000 (`policy_0019000.pt`, sha256 `ad532d0b…ec3a`; held-out CE 2.44, generation survival 0.875 at 19000); its teacher is Stage 1.5 `stage15-contact-8000-con1` checkpoint 3000 |
 | Miniverse | Run `trn_8616b05455464f0e9ad7c10275f9e425` |
 | Budget | G1 gpc 500 M transitions: stops at iteration 3814 (`--iterations 4000`) |
@@ -159,7 +159,7 @@ gpc-train-rlft --prior /root/priors/stage2_w1024_policy_0019000.pt \
 The first launch (`runs/rlft-cola-s2w1024-19000`, Miniverse
 `trn_df0e13e5c22049c2afab38b50051428f`, now `stopped`) was stopped at about
 iteration 35. Every third iteration took 13–16 s because `Telemetry.log`
-waited on the lock held by a 6–10 s flush from this host. With `b5d247c`, `log`
+waited on the lock held by a 6–10 s flush from this host. With the fix, `log`
 queues samples and the flusher journals them before uploading. The relaunch
 then holds 6.6–7.4 s per iteration with no flush failures. One relaunch
 attempt also failed before training: the host lost DNS while creating the
@@ -219,7 +219,7 @@ checkpoint 3000 as before (tracker digest `1c19ed013153ff92`).
 | Item | Value |
 | --- | --- |
 | Host | Vast 59644976 (offer 58648391): 1 × RTX 4090, 16 cores, 125 GB RAM, about 790/770 Mb/s, $0.37/h; cheapest verified 4090/5090 with ≥500/200 Mb/s, reliability above 0.98 |
-| Code | `1f73e3c` |
+| Code | Local `1f73e3c`, pushed after rebasing as `1551ff1`. The pushed tree also has the Stage 2 thread's publisher retry change in `telemetry.py`, which this run did not use |
 | Prior | `policy_0023000.pt`, sha256 `6619dfc65c73ca7ca007779cb2973e028bbb31e485b74b6f49747dd5618ea811`, prior digest `fc046db098852438` |
 | Miniverse | Run `trn_355d82295d924404962a0689db96ce1f` |
 | Budget | Same as before: stops at iteration 3814 |
