@@ -554,3 +554,43 @@ scratch scripts and are not committed.
 | Background export | Exports finish 83 to 94 s after each native checkpoint while training continues. Parity is at most 3e-7 on targets, with zero code mismatches. The closed-loop exported action differs from the training code by at most 6e-7 |
 | Resume | Restarting after an interrupt resumes the same Miniverse run (`[resume] iteration 40, replay 164`). Pending publications are retried. A native checkpoint whose export was cut off (iteration 80) is re-exported on the next start. With the inductor cache warm, compilation and capture take about 40 s instead of 11 minutes |
 | Graceful stop | `touch runs/smoke-speed/STOP` at iteration 100 stops the run at 101. It then runs the final evaluation, exports and publishes checkpoint 101, and exits 0 once checkpoints 20, 40, 60, 100 and 101 are ready |
+
+## Four-dataset fast run (2026-11-07 to 2026-11-08)
+
+A full training run on the throughput code, stopped at Carlos's request at
+iteration 183,061. The plateau rule had not fired: it needs two consecutive
+flat hourly checks, and return kept gaining 0.003–0.008 per 20k iterations,
+on both sides of the 0.005 threshold.
+
+| Item | Value |
+| --- | --- |
+| Host | Vast instance 59543420 (South Korea): one RTX 5090, 15.4-CPU quota, $0.589/h. Rented 31.5 h, $18.55 including the copy-off. Destroyed on 2026-11-08 after the copy was verified |
+| Run copy | Outside Git, in the orb workspace at `stage1-runs/stage1-4ds-fast/` (13 GB): all native checkpoints, `resume.pt` (sha256 `c3f196b4…`), bundle, final and step 46000 exports, every export record, ledger, metrics, preservation log, Miniverse spool, gzipped log, GPU log and corpus manifest. All 4,293 files in `host_sha256.txt` match the host |
+| Code | Launched at `871bb9b`. Crashed at iteration 41,000 and resumed on the same code; restarted gracefully onto the fixes below at iterations 54,650, 67,176 and 77,501. Every resume used `resume.pt` and the same Miniverse run |
+| Command | `gpc-train-stage1 --motions /root/data/motions --run-dir runs/stage1-4ds-fast --iterations 320000`, `Stage1Cfg` defaults, seed 1 |
+| Corpus | 15h basic, floor, crawl and getups: 11,324 clips, 31.6 h, no validation split. Manifest and clip list are kept with the run copy |
+| Miniverse | Run [trn_7e8883a99d8b404e9e244e031ac32daf](https://miniverse.bot/training/trn_7e8883a99d8b404e9e244e031ac32daf) (private, organization-owned), marked completed. Source bundle `gpc-mjlab-stage1-stage1-4ds-fast@brv_45d9a277cb0941f0b186e1ec909831e3`, 12 switcher references |
+| Final checkpoint | Step 183061: `tck_0b322fa342a745bda7e8b072b093bf9a`, revision `brv_bfb4e885e88a47908cf667f75f61f790`. ONNX sha256 `830825c6…`, native `1cec30dc…`. Parity at most 6.4e-6, zero code mismatches; closed-loop success 1.0; no standing falls (clean pelvis drift 0.019 m) |
+| Publication | 186 of 187 checkpoints ready. Step 46000 failed in Miniverse preprocessing ("preprocessing runtime failed", cached by bundle digest); its export is kept for a later republish |
+| Throughput | 0.367 s per training iteration. Wall throughput was about 5,900 iterations/h before the export-thread fix and 7,100–7,700 after it |
+
+Train-clip evaluation (normalized return, success rate, held-out 8-step model
+body-position error in mm):
+
+| Iteration | 0 | 10k | 25k | 50k | 75k | 100k | 125k | 150k | 175k | 183,061 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Return | 0.131 | 0.761 | 0.827 | 0.864 | 0.869 | 0.875 | 0.884 | 0.892 | 0.898 | 0.903 |
+| Success | 0.156 | 0.988 | 0.994 | 1.000 | 0.998 | 0.998 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Model error | 88.5 | 5.7 | 4.6 | 3.9 | 3.5 | 3.2 | 3.1 | 2.8 | 2.7 | 2.6 |
+
+The final checkpoint is also the best. Preservation was 1 at every
+evaluation. There were no telemetry flush failures after the first fix.
+
+Defects found during the run, all fixed in the run code:
+
+| Commit | Defect |
+| --- | --- |
+| `f8b1bb1` | Every miniverse-sdk 0.7.1 metric flush left two rerun threads alive. They exhausted the 3840-task limit at iteration 41,000 and the run crashed. A sweep after each flush keeps the count flat (6 threads over 51 flushes, against 108 without it) |
+| `2bf602b` | A checkpoint that Miniverse finished as failed blocked every later publication. Failed entries now move to the back of the queue |
+| `6bc62c7` | Each closed-loop export check left an ONNX Runtime session and its one-thread-per-core pool alive (about 63 threads per export). Sessions now use the worker's 2-thread budget and each export ends with a collection. Exports stayed at 145 threads over three runs, against 208 after one export before |
+| `7bb6ce7` | Miniverse ignores the checkpoint-list cursor and returns the newest 25 with the same `nextCursor`, so looking up an older checkpoint looped forever and stalled publishing. A repeated cursor now ends the lookup |
