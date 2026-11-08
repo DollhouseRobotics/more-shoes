@@ -486,6 +486,40 @@ drop over 5000 iterations was 0.90 % at 20000 and 0.53 % at 25400):
 On plateau the run is interrupted, its Miniverse run marked stopped, the
 checkpoints and run records copied off the host and the host destroyed.
 
+### Result (stopped 2026-11-07)
+
+The rule held at iteration 23132, the first check after both conditions were
+met: the 200-iteration `prior/loss` was 1.638, 0.81 % below 5000 iterations
+earlier, and quality had been flat since about 4000. The 5000-iteration loss
+drop was 10.5 % at 7200, 3.1 % at 11900, 1.7 % at 16400 and about 1.05 % at
+18600 to 21000. Steady state was about 2.9 s per iteration (18 h 03 m wall
+clock).
+
+| Quality at 23000 | Value |
+| --- | --- |
+| Free upright fall/stuck rate | 0.156 |
+| 2.4 m/s push upright fall/stuck rate | 0.201 |
+| 9.8 m/s push upright recovered rate | 0.370 |
+| Free upright 10 s root APD | 0.855 m |
+| Free normalized jerk median | 53.6 |
+
+SIGINT stopped training at 23134. The last saved state is step 23000 (`latest.pt`,
+`resume.pt`, `policy_0023000.pt`). All 115 checkpoints were published `ready`
+(the last, 23000, is `tck_a36fdbc7…`, revision `brv_54ef12d9…`), training
+state was preserved in all 116 evaluations, metrics flushed with no failures,
+and the Miniverse run is `stopped`. Native checkpoints every 1000
+iterations, `resume.pt`, the ledger, metrics, export records and the filtered
+log are in the orb under `runs/stage2-w1024-noadv-records/` (sha256 verified,
+146 files); Vast 59505105 was destroyed.
+
+Miniverse served these checkpoints through a TensorRT 10.9 plan that
+miscompiled the observation's quaternion rotation (gravity and base velocity
+came out unrotated), so the robot fell immediately there. Miniverse fixed it
+on 2026-11-07 (TensorRT 10.16, TF32 off for fp32 contracts, an ONNX Runtime
+parity guard on every new plan) and rebuilt this run's plans; checkpoints
+14000, 16200 and 18000 then stood for 12 s from start 0. Earlier Miniverse
+viewings of Stage 2 checkpoints are not representative.
+
 ## Launch commands (not yet run)
 
 Run on the GPU host at the commit that contains this file, after an accepted
