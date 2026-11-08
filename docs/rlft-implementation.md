@@ -185,7 +185,7 @@ Runtime threads (`pthread_create` error 11). The container limits it to 1792
 processes and threads. Metric flush failures also rose near the end (20 in
 total), which suggests threads accumulated during the run; this was not
 confirmed. `drain_exports` re-raises export errors, so one failed export
-stopped training. Export failures should be retried like publish failures.
+stopped training. Both causes are addressed for the next run (below).
 The owner chose not to resume. The run was marked `stopped` after confirming
 that all 3879 metric samples were acknowledged. The host was destroyed, so
 `resume.pt` and the native checkpoints at 3500 and 3800 are gone.
@@ -207,3 +207,61 @@ run. All 37 published checkpoints (100–3700) are ready. The final checkpoint i
 3700, `tck_7b901ca1199b41389f89ccc8ceeea546` (revision
 `brv_27b9c949bbc2440891796d86bf9e20bc`), and the last numbered checkpoint is
 3500, `tck_7c8f4a92019542c6b9d9ea06d8b1e4da`.
+
+## Run on the no-advanced Stage 2 prior (launched 2026-11-08)
+
+The owner asked for a new run on the Stage 2 checkpoint that had just
+finished: width-1024 run `stage2-w1024-noadv` (all data with no held-out
+split, without bones-advanced; Miniverse `trn_0e4f34acecad44f89aa269692456828b`),
+numbered checkpoint 23000. Its teacher and decoder are the same Stage 1.5
+checkpoint 3000 as before (tracker digest `1c19ed013153ff92`).
+
+| Item | Value |
+| --- | --- |
+| Host | Vast 59644976 (offer 58648391): 1 × RTX 4090, 16 cores, 125 GB RAM, about 790/770 Mb/s, $0.37/h; cheapest verified 4090/5090 with ≥500/200 Mb/s, reliability above 0.98 |
+| Code | `1f73e3c` |
+| Prior | `policy_0023000.pt`, sha256 `6619dfc65c73ca7ca007779cb2973e028bbb31e485b74b6f49747dd5618ea811`, prior digest `fc046db098852438` |
+| Miniverse | Run `trn_355d82295d924404962a0689db96ce1f` |
+| Budget | Same as before: stops at iteration 3814 |
+| Throughput | 6.6 s per iteration, about 7 h |
+
+```bash
+gpc-train-rlft --prior /root/priors/stage2_w1024_noadv_policy_0023000.pt \
+  --run-dir runs/rlft-cola-s2noadv-23000 --iterations 4000 --device cuda:0
+```
+
+Changes since the first run:
+
+- `load_prior` keeps only the configuration fields this checkout defines. The
+  new prior's configuration adds `quality_interval` and `quality_seeds` from
+  unpushed Stage 2 code, which `Stage2Cfg.from_dict` would reject.
+- After every metric flush, telemetry calls
+  `rerun_bindings.flush_and_cleanup_orphaned_recordings()`. miniverse-sdk
+  0.7.1 opens a rerun recording per flush, and its two threads outlive
+  `disconnect()`. The Stage 1 throughput work found this leak, which is the
+  likely cause of the first run's `pthread_create` failure.
+- Each export ends with `gc.collect()`, so ONNX Runtime sessions held in
+  reference cycles release their threads.
+- A failed export is logged and counted as `export/failures`. The native
+  checkpoint stays on disk and training continues. A broken export pool is
+  replaced. A scratch probe confirmed both paths: an export that raised and a
+  worker that exited, followed by a successful export.
+
+Host setup on `nvidia/cuda:13.0.1-devel-ubuntu24.04` also needs `libegl1`,
+for the MuJoCo import, and `python3.12-dev`, for Triton's CUDA helper. The
+first launch attempt stopped on the missing headers during the baseline
+evaluation, before logging any metrics, and the relaunch reused its run
+directory and Miniverse run.
+
+Frozen-prior baseline (iteration 0, evaluation seeds): task reward 1.237 per
+step, success 0.023, survival 1.0 over 8 s, velocity error 0.85 m/s, facing
+error 1.33 rad, training state preserved.
+
+Iteration 100: task reward 1.625, success 0.008, survival 0.992, velocity
+error 1.02 m/s, facing error 1.05 rad, KL to the base 0.19, training state
+preserved. Checkpoint 100 is ready as `tck_78831c58d12f4ded995a3c1c961a31f2`
+(revision `brv_e8f645b5c9504bd38119164b82c6f737`). Thread counts stayed flat
+after startup: the trainer had 65 threads at 29 flushes and 63 at 36, the
+export worker 41 at both, and the container 117 then 115 tasks of 1792.
+Without the rerun cleanup, the trainer would have gained about two threads
+per flush.
