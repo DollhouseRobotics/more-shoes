@@ -69,6 +69,11 @@ class SteeringEnv:
     if device.startswith("cuda"):
       capture_set_const(self.env)
 
+  @property
+  def rng(self) -> torch.Generator:
+    """The environment's own random stream, part of the trainer's native state."""
+    return self.commands.gen
+
   # --- state and observations -------------------------------------------
   def state(self) -> torch.Tensor:
     return O.robot_generalized_state(self.robot, self.env.scene.env_origins, self.a2t)

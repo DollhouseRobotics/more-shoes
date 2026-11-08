@@ -100,10 +100,51 @@ def export_metrics(record: dict) -> dict:
 
 
 class ColaRun:
+  """Joystick steering run. Other CoLA tasks subclass it and replace the
+  trainer, source bundle, export function, naming and printed keys."""
+
+  stage = "rlft-cola"
+  title = "gpc-mjlab joystick CoLA RLFT"
+  run_prefix = "rlft"
+  tags = ("rlft", "cola", "joystick")
+  motions: Path | None = None  # RLFT uses no motion corpus
+  export_fn = staticmethod(export_checkpoint)
+  eval_keys = (
+    "reward/task",
+    "success_rate",
+    "survival_rate",
+    "task/velocity_error_mps",
+    "task/facing_error_rad",
+    "policy/kl_base_sum",
+    "training_state_preserved",
+  )
+  train_keys = (
+    "reward/task",
+    "task/velocity_error_mps",
+    "task/facing_error_rad",
+    "episodes/length_s",
+    "policy/kl_base_sum",
+    "actor/updates",
+    "time/iteration_s",
+  )
+
+  def make_trainer(self) -> ColaTrainer:
+    return ColaTrainer(self.cfg, self.prior_path, self.device)
+
+  def source_bundle(self, out: Path, bundle_id: str, provenance: dict, metadata: dict) -> dict:
+    graph = X.ColaPolicyGraph(self.trainer.policy)
+    return X.build_bundle(out, graph, bundle_id, provenance, metadata, self.cfg.speed_max)
+
+  def export_metrics(self, record: dict) -> dict:
+    return export_metrics(record)
+
+  def extra_provenance(self) -> dict:
+    return {}
+
   def __init__(self, cfg: ColaCfg, prior: Path, run_dir: Path, device: str, name: str):
     self.cfg, self.run_dir, self.device, self.job_id = cfg, Path(run_dir), device, name
     self.prior_path = Path(prior)
-    self.trainer = ColaTrainer(cfg, self.prior_path, device)
+    self.trainer = self.make_trainer()
     self.run_dir.mkdir(parents=True, exist_ok=True)
     self.binding_path = self.run_dir / "miniverse.json"
     self.binding = self._bind_miniverse()
@@ -120,24 +161,19 @@ class ColaRun:
       if binding["prior"]["sha256"] != info["sha256"]:
         raise ValueError("this run directory was created with a different Stage 2 prior")
       return binding
-    prov = provenance(self.cfg, None, self.device, [])  # RLFT uses no motion corpus
-    prov |= {"stage": "rlft-cola", "prior": info}
-    bundle_id = f"gpc-mjlab-rlft-{self.job_id}"
+    prov = provenance(self.cfg, self.motions, self.device, [])
+    prov |= {"stage": self.stage, "prior": info} | self.extra_provenance()
+    bundle_id = f"gpc-mjlab-{self.run_prefix}-{self.job_id}"
     meta = {
-      "stage": "gpc-mjlab joystick CoLA RLFT",
+      "stage": self.title,
       "job": self.job_id,
       "prior": info,
       "code": prov["code"],
       "robot": prov["robot"],
       "visibility": "private",
     }
-    built = X.build_bundle(
-      self.run_dir / "bundle" / "source",
-      X.ColaPolicyGraph(self.trainer.policy),
-      bundle_id,
-      {"iteration": 0, "job": self.job_id},
-      meta,
-      self.cfg.speed_max,
+    built = self.source_bundle(
+      self.run_dir / "bundle" / "source", bundle_id, {"iteration": 0, "job": self.job_id}, meta
     )
     uploaded = upload_bundle(Path(built["archive"]), f"{bundle_id}:{built['archive_sha256']}")
     revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
@@ -147,14 +183,14 @@ class ColaRun:
       client()
       .training(spool_dir=self.run_dir / "miniverse-spool")
       .create(
-        f"gpc-mjlab rlft {self.job_id}",
+        f"gpc-mjlab {self.run_prefix} {self.job_id}",
         bundle_id,
         revision,
         organization_id=ORGANIZATION_ID,
         project="gpc-mjlab",
         config=prov,
-        tags=["rlft", "cola", "joystick", f"prior-{info['iteration']}"],
-        idempotency_key=f"gpc-mjlab:rlft:{self.job_id}",
+        tags=[*self.tags, f"prior-{info['iteration']}"],
+        idempotency_key=f"gpc-mjlab:{self.run_prefix}:{self.job_id}",
       )
     )
     binding = {
@@ -184,11 +220,11 @@ class ColaRun:
     self._save(state, native)
     args = (str(self.run_dir), self.binding["bundle_id"], state, str(native), E.sha256(native))
     if self.exporter is None:
-      record = export_checkpoint(*args)
+      record = self.export_fn(*args)
       self.publisher.submit(record)
-      self.log(export_metrics(record), it)
+      self.log(self.export_metrics(record), it)
     else:
-      self.exports.append((it, self.exporter.submit(export_checkpoint, *args)))
+      self.exports.append((it, self.exporter.submit(self.export_fn, *args)))
 
   def drain_exports(self, wait: bool = False) -> None:
     while self.exports and (wait or self.exports[0][1].done()):
@@ -203,7 +239,7 @@ class ColaRun:
           self.exporter = self._start_exporter()
         continue
       self.publisher.submit(record)
-      self.log(export_metrics(record), record["step"])
+      self.log(self.export_metrics(record), record["step"])
 
   def _start_exporter(self) -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
@@ -228,19 +264,8 @@ class ColaRun:
       f.write(json.dumps(rec | {"preserved": before == after}) + "\n")
     self.log(metrics, t.iteration)
     p = "eval_base" if base else "eval"
-    keys = (
-      "reward/task",
-      "success_rate",
-      "survival_rate",
-      "task/velocity_error_mps",
-      "task/facing_error_rad",
-      "policy/kl_base_sum",
-      "training_state_preserved",
-    )
-    print(
-      f"[{p}] it={t.iteration} " + " ".join(f"{k}={metrics[f'{p}/{k}']:.4g}" for k in keys),
-      flush=True,
-    )
+    shown = " ".join(f"{k}={metrics[f'{p}/{k}']:.4g}" for k in self.eval_keys)
+    print(f"[{p}] it={t.iteration} {shown}", flush=True)
 
   def run(self, iterations: int) -> None:
     cfg, t = self.cfg, self.trainer
@@ -260,19 +285,8 @@ class ColaRun:
         it = t.iteration
         stats = t.pop_stats()
         self.log(stats, it)
-        keys = (
-          "reward/task",
-          "task/velocity_error_mps",
-          "task/facing_error_rad",
-          "episodes/length_s",
-          "policy/kl_base_sum",
-          "actor/updates",
-          "time/iteration_s",
-        )
-        print(
-          f"[train] it={it} " + " ".join(f"{k}={stats[k]:.4g}" for k in keys if k in stats),
-          flush=True,
-        )
+        shown = " ".join(f"{k}={stats[k]:.4g}" for k in self.train_keys if k in stats)
+        print(f"[train] it={it} {shown}", flush=True)
         if it % cfg.eval_interval == 0 or it == stop:
           self.evaluate()
         if it % cfg.checkpoint_interval == 0 or it == stop:

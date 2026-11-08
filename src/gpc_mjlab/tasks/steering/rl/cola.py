@@ -93,6 +93,16 @@ def tf32(enabled: bool):
 
 
 class ColaTrainer:
+  """Joystick steering trainer. Other CoLA tasks subclass it and replace the
+  environment (``make_env``), the task-input and privileged widths and the
+  evaluation; collection, PPO and native state are shared."""
+
+  task_dim = COMMAND_DIM
+  privileged_dim = PRIVILEGED_DIM
+
+  def make_env(self, num_envs: int, seed: int, evaluation: bool):
+    return SteeringEnv(self.cfg, num_envs, self.device, seed)
+
   def __init__(self, cfg: ColaCfg, prior_path: Path, device: str, evaluate: bool = True):
     cfg.validate()
     self.cfg, self.device = cfg, device
@@ -100,8 +110,10 @@ class ColaTrainer:
     prior, tracker, self.prior_info = load_prior(prior_path)
     if self.prior_info["action_clip"] != cfg.action_clip:
       raise ValueError("Stage 2 and RLFT action clips differ")
-    self.policy = ColaPolicy(prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha).to(device)
-    width, layers = O.OBS_DIM + COMMAND_DIM + PRIVILEGED_DIM, []
+    self.policy = ColaPolicy(
+      prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha, self.task_dim
+    ).to(device)
+    width, layers = O.OBS_DIM + self.task_dim + self.privileged_dim, []
     for _ in range(cfg.critic_layers):
       layers += [nn.Linear(width, cfg.critic_width), nn.ReLU()]
       width = cfg.critic_width
@@ -111,8 +123,8 @@ class ColaTrainer:
       self.policy.adapter_parameters(), lr=cfg.actor_lr, fused=fused
     )
     self.critic_opt = torch.optim.AdamW(self.critic.parameters(), lr=cfg.critic_lr, fused=fused)
-    self.env = SteeringEnv(cfg, cfg.num_envs, device, cfg.seed + 2)
-    self.eval_env = SteeringEnv(cfg, cfg.eval_envs, device, cfg.eval_seed + 1) if evaluate else None
+    self.env = self.make_env(cfg.num_envs, cfg.seed + 2, evaluation=False)
+    self.eval_env = self.make_env(cfg.eval_envs, cfg.eval_seed + 1, True) if evaluate else None
     self.sampler = torch.Generator(device=device).manual_seed(cfg.seed + 3)
     self.shuffle = torch.Generator(device=device).manual_seed(cfg.seed + 4)
     self.iteration = self.actor_steps = self.critic_steps = 0
@@ -448,7 +460,7 @@ class ColaTrainer:
       "rng": rng,
       "sampler": self.sampler.get_state(),
       "shuffle": self.shuffle.get_state(),
-      "commands_rng": self.env.commands.gen.get_state(),
+      "commands_rng": self.env.rng.get_state(),
       "next_episode_id": self.env.next_episode_id,
     }
 
@@ -466,7 +478,7 @@ class ColaTrainer:
       torch.cuda.set_rng_state(state["rng"]["cuda"].cpu(), self.device)
     self.sampler.set_state(state["sampler"].cpu())
     self.shuffle.set_state(state["shuffle"].cpu())
-    self.env.commands.gen.set_state(state["commands_rng"].cpu())
+    self.env.rng.set_state(state["commands_rng"].cpu())
     # Live simulator episodes are not native state: restart them with fresh ids.
     self.env.next_episode_id = state["next_episode_id"]
     self.env.reset()

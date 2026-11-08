@@ -1,10 +1,12 @@
-"""CoLA: command-conditioned DoRA adapters on the frozen Stage 2 code prior.
+"""CoLA: task-conditioned DoRA adapters on the frozen Stage 2 code prior.
 
-Joystick RLFT follows the G1 gpc steering implementation (spec "Joystick
-RLFT"): every layer of the frozen prior's causal transformer gets a DoRA
-residual whose rank-space activations are FiLM-modulated by the 4-D local
-command, ``layer(x) + m * normalize(scale * (FiLM(x A, c)) B)`` (upstream
-ProtoMotions ``TransformerLayerWithDoRA``, reimplemented here). ``m`` starts
+The FiLM task input is the 4-D joystick command for steering, or another
+task's ``task_dim`` observation (Safe-Fall). Joystick RLFT follows the G1 gpc
+steering implementation (spec "Joystick RLFT"): every layer of the frozen
+prior's causal transformer gets a DoRA residual whose rank-space activations
+are FiLM-modulated by the task input,
+``layer(x) + m * normalize(scale * (FiLM(x A, c)) B)`` (upstream ProtoMotions
+``TransformerLayerWithDoRA``, reimplemented here). ``m`` starts
 at zero, so the adapted policy is exactly the base prior at initialization
 and the first update learns ``m``.
 
@@ -82,6 +84,7 @@ class ColaPolicy(nn.Module):
     action_clip: float,
     rank: int = 32,
     alpha: float = 64.0,
+    task_dim: int = COMMAND_DIM,
   ):
     super().__init__()
     self.prior = prior.eval().requires_grad_(False)
@@ -89,7 +92,7 @@ class ColaPolicy(nn.Module):
     self.action_clip = action_clip
     d = prior.head.in_features
     self.adapters = nn.ModuleList(
-      DoRA(d, COMMAND_DIM, rank, alpha) for _ in self.prior.transformer.layers
+      DoRA(d, task_dim, rank, alpha) for _ in self.prior.transformer.layers
     )
 
   def train(self, mode: bool = True):

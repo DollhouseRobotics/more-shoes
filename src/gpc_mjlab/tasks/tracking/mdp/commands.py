@@ -144,38 +144,64 @@ class MotionCommand(CommandTerm):
     self.clip[env_ids], self.frame[env_ids] = clip, frame
     self.start_bin[env_ids], self.start_frame[env_ids] = bins, frame
     ref = lib.state(clip, frame)
-
-    def ranges(spec, keys):
-      r = torch.tensor([spec.get(k, (0.0, 0.0)) for k in keys], device=self.device)
-      return r[:, 0] + torch.rand(n, len(keys), device=self.device) * (r[:, 1] - r[:, 0])
-
-    keys = ("x", "y", "z", "roll", "pitch", "yaw")
-    dp = ranges(self.cfg.pose_range, keys)
-    dv = ranges(self.cfg.velocity_range, keys)
-    pos = ref[:, 0:3] + dp[:, :3] + self._env.scene.env_origins[env_ids]
-    roll, pitch, yaw = dp[:, 3], dp[:, 4], dp[:, 5]
-    delta = K.quat_mul(
-      K.quat_from_rotvec(torch.stack((torch.zeros_like(yaw),) * 2 + (yaw,), -1)),
-      K.quat_mul(
-        K.quat_from_rotvec(
-          torch.stack((torch.zeros_like(pitch), pitch, torch.zeros_like(pitch)), -1)
-        ),
-        K.quat_from_rotvec(torch.stack((roll, torch.zeros_like(roll), torch.zeros_like(roll)), -1)),
-      ),
+    write_start_state(
+      self.robot,
+      self._env.scene.env_origins,
+      env_ids,
+      ref,
+      self.cfg.pose_range,
+      self.cfg.velocity_range,
+      self.cfg.joint_position_range,
+      self.action_to_tree,
     )
-    quat = K.normalize(K.quat_mul(delta, ref[:, 3:7]))
-    lin = ref[:, 7:10] + dv[:, :3]
-    ang_w = K.quat_rotate(ref[:, 3:7], ref[:, 10:13]) + dv[:, 3:]
-    joint = ref[:, 13:40] + torch.empty_like(ref[:, 13:40]).uniform_(*self.cfg.joint_position_range)
-    limits = self.robot.data.joint_pos_limits[env_ids][:, self.action_to_tree]
-    joint = torch.clamp(joint, limits[..., 0], limits[..., 1])
-    q_tree = torch.empty_like(joint)
-    v_tree = torch.empty_like(joint)
-    q_tree[:, self.action_to_tree] = joint
-    v_tree[:, self.action_to_tree] = ref[:, 40:67]
-    self.robot.write_joint_state_to_sim(q_tree, v_tree, env_ids=env_ids)
-    self.robot.write_root_state_to_sim(torch.cat((pos, quat, lin, ang_w), -1), env_ids=env_ids)
-    self.robot.reset(env_ids=env_ids)
+
+
+def write_start_state(
+  robot: Entity,
+  env_origins: torch.Tensor,
+  env_ids: torch.Tensor,
+  ref: torch.Tensor,
+  pose_range: dict[str, tuple[float, float]],
+  velocity_range: dict[str, tuple[float, float]],
+  joint_position_range: tuple[float, float],
+  action_to_tree: torch.Tensor,
+) -> None:
+  """Write env-local generalized states ``ref`` (N, 67), perturbed by uniform
+  root pose, root velocity (world linear, world angular) and joint offsets,
+  with joints clamped to their limits."""
+  n, device = len(env_ids), ref.device
+
+  def ranges(spec, keys):
+    r = torch.tensor([spec.get(k, (0.0, 0.0)) for k in keys], device=device)
+    return r[:, 0] + torch.rand(n, len(keys), device=device) * (r[:, 1] - r[:, 0])
+
+  keys = ("x", "y", "z", "roll", "pitch", "yaw")
+  dp = ranges(pose_range, keys)
+  dv = ranges(velocity_range, keys)
+  pos = ref[:, 0:3] + dp[:, :3] + env_origins[env_ids]
+  roll, pitch, yaw = dp[:, 3], dp[:, 4], dp[:, 5]
+  delta = K.quat_mul(
+    K.quat_from_rotvec(torch.stack((torch.zeros_like(yaw),) * 2 + (yaw,), -1)),
+    K.quat_mul(
+      K.quat_from_rotvec(
+        torch.stack((torch.zeros_like(pitch), pitch, torch.zeros_like(pitch)), -1)
+      ),
+      K.quat_from_rotvec(torch.stack((roll, torch.zeros_like(roll), torch.zeros_like(roll)), -1)),
+    ),
+  )
+  quat = K.normalize(K.quat_mul(delta, ref[:, 3:7]))
+  lin = ref[:, 7:10] + dv[:, :3]
+  ang_w = K.quat_rotate(ref[:, 3:7], ref[:, 10:13]) + dv[:, 3:]
+  joint = ref[:, 13:40] + torch.empty_like(ref[:, 13:40]).uniform_(*joint_position_range)
+  limits = robot.data.joint_pos_limits[env_ids][:, action_to_tree]
+  joint = torch.clamp(joint, limits[..., 0], limits[..., 1])
+  q_tree = torch.empty_like(joint)
+  v_tree = torch.empty_like(joint)
+  q_tree[:, action_to_tree] = joint
+  v_tree[:, action_to_tree] = ref[:, 40:67]
+  robot.write_joint_state_to_sim(q_tree, v_tree, env_ids=env_ids)
+  robot.write_root_state_to_sim(torch.cat((pos, quat, lin, ang_w), -1), env_ids=env_ids)
+  robot.reset(env_ids=env_ids)
 
 
 RESET_POSE_RANGE = {

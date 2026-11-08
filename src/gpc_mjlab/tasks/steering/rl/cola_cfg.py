@@ -1,8 +1,10 @@
-"""Joystick CoLA RLFT configuration.
+"""CoLA RLFT configuration.
 
-Values marked Source are the G1 gpc steering settings (``SteeringConfig``,
-single-GPU recipe) adopted by the owner's decision (spec "Joystick RLFT");
-values marked Choice are ours, recorded in docs/rlft-implementation.md.
+``RlftCfg`` holds the adapter, PPO and run settings shared by every CoLA task;
+``ColaCfg`` adds joystick steering. Values marked Source are the G1 gpc
+steering settings (``SteeringConfig``, single-GPU recipe) adopted by the
+owner's decision (spec "Joystick RLFT"); values marked Choice are ours,
+recorded in docs/rlft-implementation.md.
 """
 
 from __future__ import annotations
@@ -11,33 +13,7 @@ from dataclasses import asdict, dataclass
 
 
 @dataclass
-class ColaCfg:
-  # --- Source: commands ---------------------------------------------------
-  speed_min: float = 0.2
-  speed_max: float = 1.5
-  stop_probability: float = 0.1
-  command_min_steps: int = 100
-  command_max_steps: int = 250
-  facing_change_probability: float = 0.5
-  # --- Source: reward -------------------------------------------------------
-  facing_width: float = 1.0
-  direction_width: float = 1.0
-  speed_sigma: float = 0.5
-  near_zero_speed: float = 0.1
-  facing_weight: float = 1.0
-  direction_weight: float = 1.0
-  speed_weight: float = 1.0
-  action_rate_weight: float = -0.1
-  joint_limit_weight: float = -10.0
-  contact_weight: float = -0.1
-  contact_threshold_n: float = 1.0
-  # --- Source: episodes -----------------------------------------------------
-  episode_steps: int = 1000  # 20 s
-  fallen_height: float = 0.45  # pelvis height
-  fallen_uprightness: float = 0.6
-  fallen_grace_steps: int = 150
-  joint_limit_terminate_rad: float = 1.0  # beyond the physical range
-  reset_joint_noise: float = 0.02
+class RlftCfg:
   # --- Source: adapter and PPO ---------------------------------------------
   rank: int = 32
   alpha: float = 64.0
@@ -75,8 +51,38 @@ class ColaCfg:
       raise ValueError("rollout must split into whole PPO minibatches")
 
   @classmethod
-  def from_dict(cls, d: dict) -> ColaCfg:
+  def from_dict(cls, d: dict):
     return cls(**d)
 
   def to_dict(self) -> dict:
     return asdict(self)
+
+
+@dataclass
+class ColaCfg(RlftCfg):
+  # --- Source: commands ---------------------------------------------------
+  speed_min: float = 0.2
+  speed_max: float = 1.5
+  stop_probability: float = 0.1
+  command_min_steps: int = 100
+  command_max_steps: int = 250
+  facing_change_probability: float = 0.5
+  # --- Source: reward -------------------------------------------------------
+  facing_width: float = 1.0
+  direction_width: float = 1.0
+  speed_sigma: float = 0.5
+  near_zero_speed: float = 0.1
+  facing_weight: float = 1.0
+  direction_weight: float = 1.0
+  speed_weight: float = 1.0
+  action_rate_weight: float = -0.1
+  joint_limit_weight: float = -10.0
+  contact_weight: float = -0.1
+  contact_threshold_n: float = 1.0
+  # --- Source: episodes -----------------------------------------------------
+  episode_steps: int = 1000  # 20 s
+  fallen_height: float = 0.45  # pelvis height
+  fallen_uprightness: float = 0.6
+  fallen_grace_steps: int = 150
+  joint_limit_terminate_rad: float = 1.0  # beyond the physical range
+  reset_joint_noise: float = 0.02
