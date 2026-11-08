@@ -10,9 +10,12 @@ resumes the same Miniverse run; a different prior is refused.
 
 from __future__ import annotations
 
+import gc
 import json
 import time
+import traceback
 from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 import torch
@@ -76,6 +79,9 @@ def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sh
     "closed_loop": X.closed_loop_check(out, policy, cfg.fallen_height),
   }
   (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))
+  # Free ONNX Runtime sessions held in reference cycles: the long-lived export
+  # worker rarely runs a full collection, so their threads would accumulate.
+  gc.collect()
   return record
 
 
@@ -104,7 +110,8 @@ class ColaRun:
     self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
     self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
     self.exporter: ProcessPoolExecutor | None = None
-    self.exports: list[Future] = []
+    self.exports: list[tuple[int, Future]] = []
+    self.export_failures = 0
 
   def _bind_miniverse(self) -> dict:
     info = self.trainer.prior_info
@@ -181,13 +188,27 @@ class ColaRun:
       self.publisher.submit(record)
       self.log(export_metrics(record), it)
     else:
-      self.exports.append(self.exporter.submit(export_checkpoint, *args))
+      self.exports.append((it, self.exporter.submit(export_checkpoint, *args)))
 
   def drain_exports(self, wait: bool = False) -> None:
-    while self.exports and (wait or self.exports[0].done()):
-      record = self.exports.pop(0).result()
+    while self.exports and (wait or self.exports[0][1].done()):
+      step, future = self.exports.pop(0)
+      try:
+        record = future.result()
+      except Exception as error:  # native checkpoint kept on disk; training continues
+        self.export_failures += 1
+        print(f"[export] step {step} failed:\n{traceback.format_exc()}", flush=True)
+        if isinstance(error, BrokenProcessPool) and not wait:
+          self.exporter.shutdown(wait=False)
+          self.exporter = self._start_exporter()
+        continue
       self.publisher.submit(record)
       self.log(export_metrics(record), record["step"])
+
+  def _start_exporter(self) -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(
+      self.cfg.export_workers, mp_context=CTX, initializer=export_worker_init, initargs=(2,)
+    )
 
   def log(self, metrics: dict, step: int) -> None:
     metrics = metrics | self.publisher.summary()
@@ -195,6 +216,7 @@ class ColaRun:
       "telemetry/flushes": float(self.telemetry.flushes),
       "telemetry/flush_failures": float(self.telemetry.flush_failures),
       "export/backlog": float(len(self.exports)),
+      "export/failures": float(self.export_failures),
     }
     self.telemetry.log(metrics, step)
 
@@ -230,9 +252,7 @@ class ColaRun:
       t.start()
       self.evaluate(base=True)  # frozen-prior baseline, same seeds
     if cfg.export_workers > 0:
-      self.exporter = ProcessPoolExecutor(
-        cfg.export_workers, mp_context=CTX, initializer=export_worker_init, initargs=(2,)
-      )
+      self.exporter = self._start_exporter()
     stop = min(iterations, cfg.target_transitions // (cfg.num_envs * cfg.rollout_steps))
     try:
       while t.iteration < stop:

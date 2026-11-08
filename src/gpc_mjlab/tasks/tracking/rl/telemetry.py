@@ -19,6 +19,7 @@ import time
 import traceback
 from pathlib import Path
 
+import rerun_bindings
 from miniverse_sdk.api import Client
 from miniverse_sdk.training import TrainingRun
 
@@ -84,6 +85,11 @@ class Telemetry:
           f"[telemetry] flush failed ({self.flush_failures}):\n{traceback.format_exc()}", flush=True
         )
         return False
+      finally:
+        # miniverse-sdk 0.7.1 opens a rerun recording per flush whose two
+        # threads outlive disconnect(); over hours they exhaust the host's
+        # thread limit (pthread_create EAGAIN).
+        rerun_bindings.flush_and_cleanup_orphaned_recordings()
 
   def _flusher(self) -> None:
     while not self._stop.wait(self.flush_seconds):
