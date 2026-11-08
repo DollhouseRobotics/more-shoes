@@ -46,7 +46,10 @@ def load_prior(path: Path) -> tuple[P.CodePrior, Tracker, dict]:
   state = torch.load(path, map_location="cpu", weights_only=False)
   if state.get("stage") != "2":
     raise ValueError(f"{path} is not a Stage 2 policy checkpoint")
-  s2 = Stage2Cfg.from_dict(state["cfg"])
+  # Only the architecture and action clip matter here; later Stage 2 code may
+  # record config fields this checkout does not define.
+  fields = Stage2Cfg.__dataclass_fields__.keys() | {"ff_size"}
+  s2 = Stage2Cfg.from_dict({k: v for k, v in state["cfg"].items() if k in fields})
   prior = P.CodePrior(
     O.OBS_DIM, s2.d_model, s2.num_layers, s2.num_heads, s2.dropout, s2.norm_ema_decay, s2.norm_clamp
   )
