@@ -265,3 +265,40 @@ after startup: the trainer had 65 threads at 29 flushes and 63 at 36, the
 export worker 41 at both, and the container 117 then 115 tasks of 1792.
 Without the rerun cleanup, the trainer would have gained about two threads
 per flush.
+
+### Outcome (stopped at plateau, iteration 2527)
+
+The hourly monitor found a plateau at iteration 2400: compared with the five
+evaluations from 1500 to 1900, the means of the five from 2000 to 2400 gained
+0.93% in task reward (2.442 → 2.464), and velocity error and facing error fell
+by only 0.015 m/s and 0.016 rad. The plateau thresholds are 1%, 0.02 m/s and
+0.02 rad. After checkpoint 2500 was ready on Miniverse, the trainer received
+SIGINT at 06:08 UTC on 2026-11-08 and stopped at iteration 2527 with no
+pending exports or publishes. All 2579 metric samples were acknowledged
+before the run was marked `stopped`.
+
+| Evaluation | Iteration 0 | Iteration 2500 | First run, 2500 | First run, 3800 |
+| --- | --- | --- | --- | --- |
+| Task reward per step | 1.237 | 2.475 | 2.493 | 2.528 |
+| Success rate | 0.023 | 0.477 | 0.539 | 0.516 |
+| Survival over 8 s | 1.0 | 1.0 | 1.0 | 1.0 |
+| Velocity error | 0.85 m/s | 0.41 m/s | 0.40 m/s | 0.37 m/s |
+| Facing error | 1.33 rad | 0.27 rad | 0.25 rad | 0.23 rad |
+| KL to the base | 0 | 1.21 | 1.16 | 1.11 |
+
+Over the last 100 training iterations, falls were 0.13%, the value function
+explained 92% of the return variance and actuator saturation was 0.07%.
+Iterations averaged 7.0 s. Every side evaluation preserved the training
+state. There were no metric flush failures, export failures or publish
+failures, and the trainer stayed at 63–65 threads with the container at about
+115 of 1792 tasks for the whole run. All 25 published checkpoints (100–2500)
+are ready. The final and last numbered checkpoint is 2500,
+`tck_20a3ae07db9e49099e8308548e32941e` (revision
+`brv_d4ebc119e9cb479e9bd4565cdf675e3b`).
+
+The native checkpoints (`latest.pt`, `policy_0000500.pt` through
+`policy_0002500.pt`), `resume.pt`, the ledgers, metrics, export reports and the
+filtered log are in `runs/rlft-cola-s2noadv-23000-records/` on the orb of the
+joystick RLFT thread, sha256-verified against the host (`records.sha256`).
+They are not in Git. Host 59644976 was destroyed after about 5.2 h, about
+$2 of compute.
