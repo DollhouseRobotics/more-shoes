@@ -155,6 +155,11 @@ class ColaTrainer:
     logp, entropy, kl = categorical_statistics(logits, tokens, ref)
     return pol.decode(tokens, inp["history"]), tokens, logp, entropy, kl
 
+  def step_reward(self, out: dict) -> torch.Tensor:
+    """Task reward of one environment step; tasks with a learned reward
+    term (AMP) add it here."""
+    return out["reward"]
+
   def start(self) -> None:
     self.env.reset()
 
@@ -178,7 +183,8 @@ class ColaTrainer:
         inp, self.sampler, ref_out=self.base_logits[step]
       )
       out = env.step(action)
-      shaped = out["reward"] - cfg.kl_beta * kl
+      reward = self.step_reward(out)
+      shaped = reward - cfg.kl_beta * kl
       nxt = env.inputs()  # terminal inputs before any reset
       next_value = self.critic(self.critic_input(nxt)).squeeze(-1)
       for k, v in dict(
@@ -196,7 +202,7 @@ class ColaTrainer:
         rows.setdefault(k, []).append(v)
       all_tokens.append(tokens)
       diag = {k: v.mean() for k, v in out["info"].items()} | {
-        "reward/task": out["reward"].mean(),
+        "reward/task": reward.mean(),
         "reward/shaped": shaped.mean(),
         "policy/entropy_sum": entropy.mean(),
         "policy/kl_base_sum": kl.mean(),

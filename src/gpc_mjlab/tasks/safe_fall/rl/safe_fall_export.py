@@ -41,6 +41,15 @@ PAST_TASK_DIM = (M.TASK_FRAMES - 1) * M.TASK_FRAME_DIM
 INPUTS = X.INPUTS + (("past_task", "float32", [1, PAST_TASK_DIM]),)
 OUTPUTS = X.OUTPUTS + (("task_history", M.TASK_DIM),)
 CONTROLLERS = ("Safe fall", "Damping (approximate)")
+SAFE_FALL_LOOK = dict(
+  name="GPC safe fall (CoLA)",
+  description=(
+    "Task-adapted generative prior as a learned emergency stop: from a joystick-rollout "
+    "start and an optional push, the robot lowers itself to a settled lying pose while "
+    "limiting floor impacts. Switch to damping mode to compare."
+  ),
+  controllers=CONTROLLERS,
+)
 
 
 class SafeFallPolicyGraph(nn.Module):
@@ -108,7 +117,11 @@ def build_bundle(
   bank: dict,
   pushes: list[tuple[str, float, float]],
   embodiment_from: Path | None = None,
+  look: dict | None = None,
 ) -> dict:
+  """``look`` overrides the bundle name, description and controller labels
+  (the second controller is always the approximate damping mode)."""
+  look = SAFE_FALL_LOOK | (look or {})
   if out.exists():
     shutil.rmtree(out)
   if embodiment_from is None:
@@ -124,7 +137,7 @@ def build_bundle(
     RESET_STATES=start_states,
     PUSH_LABELS=[p[0] for p in pushes],
     PUSHES=[[p[1], p[2]] for p in pushes],
-    CONTROLLERS=list(CONTROLLERS),
+    CONTROLLERS=list(look["controllers"]),
     JOINT_NAMES=list(G1.ACTION_JOINT_NAMES),
     FREE_JOINT=E.FREE_JOINT,
     OBS_DIM=O.OBS_DIM,
@@ -165,17 +178,13 @@ def build_bundle(
   cmds = [
     switcher("start", "Start state", start_labels),
     switcher("push", "Push", push_labels),
-    switcher("controller", "Controller", list(CONTROLLERS)),
+    switcher("controller", "Controller", list(look["controllers"])),
   ]
   bundle = dict(
     version="v1",
     id=bundle_id,
-    name="GPC safe fall (CoLA)",
-    description=(
-      "Task-adapted generative prior as a learned emergency stop: from a joystick-rollout "
-      "start and an optional push, the robot lowers itself to a settled lying pose while "
-      "limiting floor impacts. Switch to damping mode to compare."
-    ),
+    name=look["name"],
+    description=look["description"],
     primarySimulator="mujoco",
     embodiment=dict(kind="mjcf", path="embodiment/robot.xml"),
     models=[dict(id="policy")],
@@ -274,7 +283,11 @@ CHECKS = ((0, "stand", 0), (0, "fwd_1", 0), (0, "back_1", 0), (0, "fwd_1", 1), (
 
 @torch.no_grad()
 def closed_loop_check(
-  bundle_dir: Path, policy: ColaPolicy, pushes: list, seconds: float = 4.0
+  bundle_dir: Path,
+  policy: ColaPolicy,
+  pushes: list,
+  seconds: float = 4.0,
+  controllers: tuple[str, ...] = CONTROLLERS,
 ) -> dict:
   """Run the bundle's own policy.py and ONNX model in native MuJoCo from the
   first named start under several pushes and both controllers. In safe-fall
@@ -347,7 +360,7 @@ def closed_loop_check(
       dict(
         start=int(start),
         push=pushes[push][0],
-        controller=CONTROLLERS[controller],
+        controller=controllers[controller],
         peak_floor_force_n=peak,
         final_torso_height_m=float(np.mean(tail)),
         token_mismatch_steps=mismatch,

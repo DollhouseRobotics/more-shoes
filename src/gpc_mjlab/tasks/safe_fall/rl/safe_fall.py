@@ -64,6 +64,21 @@ def eval_starts(cfg: SafeFallCfg, bank: dict) -> tuple[torch.Tensor, torch.Tenso
 class SafeFallTrainer(ColaTrainer):
   task_dim = M.TASK_DIM
   privileged_dim = PRIVILEGED_DIM
+  # Push evaluation: per-trial peaks (metric -> info key, scale), means over
+  # the final ``eval_lying_s`` (metric -> info key) and the settled metrics
+  # also reported per push condition.
+  peak_metrics = {
+    "floor_force_kn": ("task/peak_floor_force_n", 1e-3),
+    "body_force_kn": ("task/peak_body_force_n", 1e-3),
+    "torso_force_kn": ("task/peak_torso_force_n", 1e-3),
+    "wrist_force_kn": ("task/peak_wrist_force_n", 1e-3),
+  }
+  settled_metrics = {
+    "lying_rate": "task/lying",
+    "torso_height_m": "task/torso_height_m",
+    "pelvis_speed_mps": "task/pelvis_speed_mps",
+  }
+  push_settled = ("lying_rate",)
 
   def __init__(
     self,
@@ -134,9 +149,9 @@ class SafeFallTrainer(ColaTrainer):
         self._set_damping(env)
       n = env.num_envs
       alive = torch.ones(n, dtype=torch.bool, device=self.device)
-      peak = {k: torch.zeros(n, device=self.device) for k in ("floor", "body", "torso", "wrist")}
+      peak = {k: torch.zeros(n, device=self.device) for k in self.peak_metrics}
       tail = round(cfg.eval_lying_s * POLICY_HZ)
-      settled = {k: torch.zeros(n, device=self.device) for k in ("lying", "height", "speed")}
+      settled = {k: torch.zeros(n, device=self.device) for k in self.settled_metrics}
       totals: dict[str, torch.Tensor] = {}
       toks = []
       for step in range(cfg.eval_steps):
@@ -148,14 +163,14 @@ class SafeFallTrainer(ColaTrainer):
           action, tokens, _, entropy, kl = self.act(inp, gen, base=mode == "base")
           toks.append(tokens[alive])
         out = env.step(action)
+        reward = self.step_reward(out)
         info, w = out["info"], alive.float()
-        for k in peak:
-          peak[k] = torch.maximum(peak[k], info[f"task/peak_{k}_force_n"] * w)
+        for k, (key, scale) in self.peak_metrics.items():
+          peak[k] = torch.maximum(peak[k], info[key] * scale * w)
         if step >= cfg.eval_steps - tail:
-          settled["lying"] += info["task/lying"] * w / tail
-          settled["height"] += info["task/torso_height_m"] * w / tail
-          settled["speed"] += info["task/pelvis_speed_mps"] * w / tail
-        values = info | {"reward/task": out["reward"], "policy/kl_base_sum": kl}
+          for k, key in self.settled_metrics.items():
+            settled[k] += info[key] * w / tail
+        values = info | {"reward/task": reward, "policy/kl_base_sum": kl}
         values["policy/entropy_sum"] = entropy
         for k, v in values.items():
           totals[k] = totals.get(k, 0.0) + (v * w).sum()
@@ -163,21 +178,17 @@ class SafeFallTrainer(ColaTrainer):
         alive &= ~out["terminated"]
     wsum = totals.pop("_w")
     metrics = {f"{prefix}/{k}": float(v / wsum) for k, v in totals.items()}
-    metrics |= {
-      f"{prefix}/peak_floor_force_kn": float(peak["floor"].mean() / 1000),
-      f"{prefix}/peak_body_force_kn": float(peak["body"].mean() / 1000),
-      f"{prefix}/peak_torso_force_kn": float(peak["torso"].mean() / 1000),
-      f"{prefix}/peak_wrist_force_kn": float(peak["wrist"].mean() / 1000),
-      f"{prefix}/settled_lying_rate": float(settled["lying"].mean()),
-      f"{prefix}/settled_torso_height_m": float(settled["height"].mean()),
-      f"{prefix}/settled_pelvis_speed_mps": float(settled["speed"].mean()),
-      f"{prefix}/survival_rate": float(alive.float().mean()),
-    }
+    metrics |= {f"{prefix}/peak_{k}": float(v.mean()) for k, v in peak.items()}
+    metrics |= {f"{prefix}/settled_{k}": float(v.mean()) for k, v in settled.items()}
+    metrics[f"{prefix}/survival_rate"] = float(alive.float().mean())
     cond = self.eval_condition.to(self.device)
     for i, (label, _, _) in enumerate(self.conditions):
       sel = cond == i
-      metrics[f"{prefix}_push/{label}_peak_floor_force_kn"] = float(peak["floor"][sel].mean() / 1e3)
-      metrics[f"{prefix}_push/{label}_settled_lying_rate"] = float(settled["lying"][sel].mean())
+      metrics[f"{prefix}_push/{label}_peak_floor_force_kn"] = float(
+        peak["floor_force_kn"][sel].mean()
+      )
+      for k in self.push_settled:
+        metrics[f"{prefix}_push/{label}_settled_{k}"] = float(settled[k][sel].mean())
     if toks:
       t = torch.cat(toks)
       metrics |= code_stats(P.tokens_to_codes(t), t, f"{prefix}_codes")

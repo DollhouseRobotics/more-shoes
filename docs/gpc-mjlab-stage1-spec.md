@@ -1148,6 +1148,10 @@ gpc source defines this task.
 | Telemetry (owner, 2026-11-10) | The stay-in-place run trains without Miniverse while Miniverse is failing (`--no-miniverse`): local metrics, native checkpoints and checked exports only, no published checkpoints |
 | Checkpoint in Git (owner, 2026-11-13) | The stay-in-place run's final policy checkpoint (iteration 1700) is committed with Git LFS at `models/crouch/crouch_stay_s2noadv_23000_policy_0001700.pt`; `.gitattributes` tracks `models/**/*.pt` with LFS. Other run outputs stay out of Git |
 
+Decision (owner, 2026-11-09, after run A learned a deep squat): relaunch
+with the chest-up factor on the pelvis term, the larger reference set,
+gradient penalty 10 and the policy replay buffer (run B).
+
 Engineering choices and runs are recorded in
 [crouch-implementation.md](crouch-implementation.md).
 
@@ -1178,3 +1182,31 @@ episodes without fall termination with episode clocks staggered at start
 (owner decision 2026-11-08, after synchronized resets in the first run), the Stage 1 reset perturbations, a
 500-iteration linear impact ramp, clean task observations, and a budget of
 at most 2000 iterations (262 M transitions) with a plateau stop.
+
+## Get-down CoLA RLFT with AMP on the Stage 2 prior
+
+Decision (owner, 2026-11-09): train a new CoLA task on the latest frozen
+Stage 2 prior (`stage2-w1024-noadv` checkpoint 23000) that gets the robot
+onto the floor on its back slowly and naturally from wherever it is, with an
+adversarial motion prior (AMP) reward against a smooth get-down-on-back
+motion from the Dollhouse floor dataset, a pelvis-height reward and the
+Safe-Fall force (impact) rewards; trained on a single Vast RTX 4090 or 5090,
+whichever is cheaper with decent network. These are our settings; AMP
+follows Peng et al. 2021.
+
+| Component | Selected contract |
+| --- | --- |
+| Policy, starts, task input, episodes, KL, PPO | Safe-Fall CoLA (joystick-rollout and archive starts, five-frame task input, staggered bootstrapped episodes, 0.05 KL), with 8 s episodes |
+| AMP reference | Five bones-floor `spread_out_R_001` takes (`A428_M`, `A429`, `A429_M`, `A430`, `A430_M`; standing, squat, roll onto the back, lie still), each cropped 1.5 s before it leaves the back. Run A used `A429` and its mirror only |
+| AMP | Discriminator on consecutive-frame transitions of an 85-scalar frame; LSGAN with gradient penalty 10 (run A: 5); policy samples drawn from a replay buffer of the latest 1,048,576 policy transitions (run A: latest rollout only); style reward `max(0, 1 - 0.25 (D - 1)^2)`, weight 1.0 |
+| Pelvis height | Linear from 0 at 0.78 m to 0.5 at the reference's lying height 0.10 m and below, times the chest's upward component clamped to [0, 1] (run A: no chest factor) |
+| Forces and regularizers | Safe-Fall whole-body, torso and wrist impact terms with their ramp; action rate 0.1; joint limits 10.0. Safe-Fall posture terms off |
+| Evaluation | Safe-Fall push evaluation; adds settled on-back rate, settled pelvis height and peak downward pelvis speed |
+| Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
+
+Decision (owner, 2026-11-09, after run A learned a deep squat): relaunch
+with the chest-up factor on the pelvis term, the larger reference set,
+gradient penalty 10 and the policy replay buffer (run B).
+
+Engineering choices and runs are recorded in
+[get-down-implementation.md](get-down-implementation.md).

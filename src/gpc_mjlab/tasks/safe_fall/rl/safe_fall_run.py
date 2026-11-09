@@ -27,24 +27,30 @@ from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
 
 
 def policy_from_state(state: dict) -> ColaPolicy:
-  cfg = SafeFallCfg.from_dict(state["cfg"])
+  """Adapted policy of a Safe-Fall-family state (Safe-Fall or a variant
+  with more configuration fields)."""
+  cfg = state["cfg"]
   d = state["prior_info"]["d_model"]
   s2 = Stage2Cfg(d_model=d)
   prior = P.CodePrior(O.OBS_DIM, d, s2.num_layers, s2.num_heads, s2.dropout)
   prior.load_state_dict(state["prior"])
   tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, 27)
   tracker.load_state_dict(state["tracker"])
-  policy = ColaPolicy(prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha, M.TASK_DIM)
+  policy = ColaPolicy(prior, tracker, cfg["action_clip"], cfg["rank"], cfg["alpha"], M.TASK_DIM)
   policy.adapters.load_state_dict(state["adapters"])
   return policy.eval()
 
 
-def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sha: str) -> dict:
-  """Export, parity-check and closed-loop-check one saved policy state."""
-  cfg = SafeFallCfg.from_dict(state["cfg"])
+def export_checkpoint(
+  run_dir: str, bundle_id: str, state: dict, native: str, sha: str, look: dict | None = None
+) -> dict:
+  """Export, parity-check and closed-loop-check one saved policy state.
+  ``look`` is the bundle name, description and controller labels of a
+  Safe-Fall variant (``safe_fall_export.build_bundle``)."""
+  look = X.SAFE_FALL_LOOK | (look or {})
   binding = json.loads((Path(run_dir) / "miniverse.json").read_text())
   bank = load_bank(Path(binding["provenance"]["starts"]["path"]))
-  pushes = push_conditions(cfg.eval_push_mps)
+  pushes = push_conditions(state["cfg"]["eval_push_mps"])
   policy = policy_from_state(state)
   graph = X.SafeFallPolicyGraph(policy)
   it = state["iteration"]
@@ -58,6 +64,7 @@ def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sh
     bank,
     pushes,
     embodiment_from=Path(run_dir) / "bundle" / "source" / "embodiment",
+    look=look,
   )
   onnx = Path(info["onnx"])
   samples = X.parity_samples(bank, it)
@@ -72,7 +79,7 @@ def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sh
     "prior": state["prior_info"],
     "parity": X.parity(graph, onnx, samples),
     "latency": X.latency(onnx, samples[0]),
-    "closed_loop": X.closed_loop_check(out, policy, pushes),
+    "closed_loop": X.closed_loop_check(out, policy, pushes, controllers=look["controllers"]),
   }
   (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))
   gc.collect()  # release ONNX Runtime sessions held in reference cycles
@@ -82,7 +89,7 @@ def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sh
 def export_metrics(record: dict) -> dict:
   out = record["parity"] | record["latency"]
   for r in record["closed_loop"]["rollouts"]:
-    mode = "policy" if r["controller"] == X.CONTROLLERS[0] else "damping"
+    mode = "damping" if r["controller"] == X.CONTROLLERS[1] else "policy"
     key = f"export/closed_loop_{r['push']}_{mode}"
     out[f"{key}_peak_floor_force_kn"] = r["peak_floor_force_n"] / 1000
     out[f"{key}_final_torso_height_m"] = r["final_torso_height_m"]
