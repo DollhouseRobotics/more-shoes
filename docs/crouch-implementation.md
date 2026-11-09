@@ -77,3 +77,88 @@ gpc-train-crouch --prior /root/priors/stage2_w1024_noadv_policy_0023000.pt \
 Frozen-prior baseline (iteration 0, evaluation seeds): task reward 0.264 per
 step, success 0, survival 0.992 over 8 s, final pelvis 0.772 m and torso
 0.996 m, training state preserved.
+
+Iteration 100: task reward 1.602, success 0.734, survival 0.984, final pelvis
+0.535 m and torso 0.681 m, KL to the base 0.58, training state preserved.
+
+### Outcome (stopped at plateau, iteration 1536)
+
+The plateau rule (from iteration 600: mean of the last five evaluations
+against the five before; under 1% task-reward gain, under 0.02 success gain
+and under 0.005 m height progress toward each target) held at the 1500
+evaluation. The means for 1100–1500 against 600–1000 were 1.925 vs 1.916
+task reward (+0.45%), 0.986 vs 0.983 success, and 0.0013 m closer on both
+heights. The trainer received SIGINT at 04:18 UTC on 2026-11-09 and exited
+after checkpoint 1500 was ready. All 1568 metric samples were acknowledged
+before the Miniverse run was marked `stopped`.
+
+| Evaluation | Iteration 0 | Iteration 1500 |
+| --- | --- | --- |
+| Task reward per step | 0.264 | 1.926 |
+| Success rate | 0 | 1.0 (0.95–1.0 from 600 on) |
+| Survival over 8 s | 0.992 | 1.0 |
+| Final pelvis height (target 0.52 m) | 0.772 m | 0.527 m |
+| Final torso CoM height (target 0.71 m) | 0.996 m | 0.701 m |
+| Non-foot contacts per step | 0.98 | 0.001 |
+| KL to the base | 0 | 0.39 |
+
+Over the last 100 training iterations, fallen steps were 0.012%, the value
+function explained 94% of the return variance and actuator saturation was
+0.016%. Iterations averaged 7.2 s. Every one of the 16 evaluations preserved
+the training state. Four metric flushes timed out on network reads and were
+retried from the spool; there were no export or publish failures. All 15
+checkpoints (100–1500) are ready. The final and last numbered checkpoint is
+1500, `tck_deca94f2769e42e5892cf91e94458b2a` (revision
+`brv_7df0501f0b9046448ff35d4238be5404`, native sha256 `833291a5…caae`).
+`gpc-check-miniverse-crouch` on that revision passed for seeds 0 and 1 over
+10 s: final pelvis 0.517 m and 0.539 m, no fall.
+
+The native checkpoints (`latest.pt`, `policy_0000500.pt` to
+`policy_0001500.pt`), `resume.pt`, ledgers, metrics, export reports, the
+filtered log and the Miniverse check are in
+`runs/crouch-s2noadv-23000-records/` on the orb of thread
+T-80c884d6-6c3d-4dcd-8212-f18d546f4178, sha256-verified against the host
+(`records.sha256`). They are not in Git. Host 59809574 was destroyed after
+about 3.7 h, about $1.60 of compute.
+
+## Joystick and crouch adapter mix (2026-11-09)
+
+Owner request: blend the joystick CoLA (`rlft-cola-s2noadv-23000` checkpoint
+2500, sha256 `33c153f4…98eb`) with crouch checkpoint 1500. Both adapt the
+same frozen prior, so each transformer layer's update becomes
+`layer(x) + w_joy * joystick_adapter(x, command) + w_crouch * crouch_adapter(x, 1)`
+with `w_joy = 1 - w_crouch`, plus one run with both at 1. The pure endpoints
+draw exactly the tokens of each CoLA's own sampler (checked). Native MuJoCo,
+nominal physics, standing start, a scripted joystick (2 s stand, 4 s forward
+0.8 m/s, 3 s left 0.5 m/s, 3 s turn to 1.5 rad, 2 s hold), four sampler
+seeds per weight; the video shows seed 0. Speeds and heights are means over
+the second half of each segment and over seeds.
+
+| Crouch weight | Forward, 0.8 commanded (m/s) | Left, 0.5 commanded (m/s) | Pelvis / torso while walking forward (m) | Pelvis / torso at the end (m) | Falls |
+| --- | --- | --- | --- | --- | --- |
+| 0 (joystick) | 0.74 | 0.57 | 0.76 / 0.99 | 0.78 / 0.99 | 0/4 |
+| 0.25 | 0.57 | 0.54 | 0.77 / 0.99 | 0.78 / 1.00 | 0/4 |
+| 0.4 | 0.63 | 0.29 | 0.70 / 0.89 | 0.60 / 0.77 | 0/4 |
+| 0.5 | 0.41 | 0.04 | 0.68 / 0.87 | 0.61 / 0.79 | 0/4 |
+| 0.6 | 0.15 | 0.02 | 0.59 / 0.76 | 0.53 / 0.71 | 0/4 |
+| 0.75 | 0.00 | 0.01 | 0.52 / 0.70 | 0.56 / 0.73 | 0/4 |
+| 1 (crouch) | 0.00 | 0.01 | 0.52 / 0.69 | 0.54 / 0.70 | 0/4 |
+| Both at 1 | 0.19 | 0.03 | 0.64 / 0.81 | 0.56 / 0.73 | 0/4 |
+
+Around 0.4–0.5 the robot walks forward in a partial crouch at roughly half
+the commanded speed; sideways stepping fades first. From 0.6 the crouch
+dominates and the joystick is mostly ignored. On crouch checkpoint 1000 the
+same test switched abruptly between 0.4 (walking at full height) and 0.5
+(crouched, not walking). The scratch scripts (`mix_rollout.py`, `tile.py`)
+and the outputs (`mix_grid.mp4`, one video per weight, `mix_report.json`)
+are in the orb at `runs/crouch-mix-scripts/` and
+`runs/crouch-s2noadv-23000-records/mix/`.
+
+```bash
+MUJOCO_GL=egl python mix_rollout.py \
+  --joystick cola_s2noadv_23000_policy_0002500.pt \
+  --crouch runs/crouch-s2noadv-23000/checkpoints/policy_0001500.pt \
+  --embodiment <run>/bundle/source/embodiment/robot.xml --out mixfinal \
+  --weights 0 0.25 0.4 0.5 0.6 0.75 1 --both --seeds 4
+python3 tile.py mixfinal 4
+```
