@@ -1128,3 +1128,22 @@ action-rate term uses the physical target change of the executed normalized
 action times the nominal action scale. No motion corpus or reference teacher
 is used. Engineering choices are recorded in
 [rlft-implementation.md](rlft-implementation.md).
+
+## Crouch CoLA on the Stage 2 prior
+
+Decision (owner, 2026-11-09): train a new CoLA adapter on the latest frozen
+Stage 2 prior with a simple reward for holding the pelvis and torso at the
+heights they have when crouching. These are our settings; no paper or G1
+gpc source defines this task.
+
+| Component | Selected contract |
+| --- | --- |
+| Policy | The joystick task's adapters, PPO, KL regularization, sampling, critic and Stage 1 sensing; the FiLM task input is a constant 1 (no user command) |
+| Targets | Pelvis free-joint height 0.52 m and `torso_link` nominal centre-of-mass height 0.71 m: forward kinematics of a balanced crouch with flat feet, knee 1.8 rad, ankle pitch -0.75 rad and the whole-body CoM over mid-foot (standing is 0.75 m and 0.98 m) |
+| Reward | `exp(-0.5 ((z_pelvis - 0.52) / 0.15)^2) + exp(-0.5 ((z_torso - 0.71) / 0.15)^2)` with the joystick regularizers (-0.1 L2 physical joint-target change, -10 soft-limit violation, -0.1 count of non-foot bodies above 1 N); no dt scaling |
+| Episodes | Joystick resets and 20 s timeout; fallen is pelvis below 0.30 m or uprightness below 0.6, terminated after 150 consecutive fallen steps or a joint 1 rad beyond its range |
+| Evaluation | Success after 8 s: alive, not fallen and both heights within 0.05 m of target |
+| Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
+
+Engineering choices and runs are recorded in
+[crouch-implementation.md](crouch-implementation.md).

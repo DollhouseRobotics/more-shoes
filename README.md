@@ -67,6 +67,8 @@ switcher over held-out example references.
 
 Joystick RLFT (CoLA command adapters on the frozen Stage 2 prior) is
 implemented; see [docs/rlft-implementation.md](docs/rlft-implementation.md).
+A crouch CoLA on the same prior (`gpc-train-crouch`) is recorded in
+[docs/crouch-implementation.md](docs/crouch-implementation.md).
 Finite validation budgets, datasets and remaining porting decisions must be
 settled before launching training. A short validation run must establish
 correctness before full training.
