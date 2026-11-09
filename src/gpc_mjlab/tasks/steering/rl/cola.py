@@ -375,6 +375,17 @@ class ColaTrainer:
       + list(self.policy.tracker.state_dict().values())
     )
 
+  def final_metrics(self, alive: torch.Tensor, info: dict) -> dict[str, float]:
+    """Metrics of the last evaluation step (G1 gpc success thresholds)."""
+    success = (
+      alive
+      & (info["task/fallen"] == 0)
+      & (info["task/speed_error_mps"] < 0.3)
+      & (info["task/velocity_error_mps"] < 0.4)
+      & (info["task/facing_error_rad"] < 0.35)
+    )
+    return {"success_rate": float(success.float().mean())}
+
   @torch.no_grad()
   def evaluate(self, base: bool = False) -> tuple[dict[str, float], dict, dict]:
     """Seeded rollouts in the separate evaluation environment: every episode
@@ -386,7 +397,7 @@ class ColaTrainer:
     totals: dict[str, torch.Tensor] = {}
     with torch.random.fork_rng(devices=devices):
       torch.manual_seed(cfg.eval_seed)
-      env.commands.gen.manual_seed(cfg.eval_seed + 1)
+      env.rng.manual_seed(cfg.eval_seed + 1)
       gen = torch.Generator(device=self.device).manual_seed(cfg.eval_seed + 2)
       env.reset()
       n = env.num_envs
@@ -409,19 +420,12 @@ class ColaTrainer:
         totals["_w"] = totals.get("_w", 0.0) + w.sum()
         toks.append(tokens[alive])
         alive &= ~out["terminated"]
-      info = out["info"]
-      success = (
-        alive
-        & (info["task/fallen"] == 0)
-        & (info["task/speed_error_mps"] < 0.3)
-        & (info["task/velocity_error_mps"] < 0.4)
-        & (info["task/facing_error_rad"] < 0.35)
-      )
+      final = self.final_metrics(alive, out["info"])
     prefix = "eval_base" if base else "eval"
     wsum = totals.pop("_w")
     metrics = {f"{prefix}/{k}": float(v / wsum) for k, v in totals.items()}
+    metrics |= {f"{prefix}/{k}": v for k, v in final.items()}
     metrics |= {
-      f"{prefix}/success_rate": float(success.float().mean()),
       f"{prefix}/survival_rate": float(alive.float().mean()),
       f"{prefix}/survival_s": float(steps.mean() / 50),
     }
