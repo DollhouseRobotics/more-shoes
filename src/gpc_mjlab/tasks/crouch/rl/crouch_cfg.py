@@ -27,6 +27,10 @@ class CrouchCfg(RlftCfg):
   joint_limit_weight: float = -10.0
   contact_weight: float = -0.1
   contact_threshold_n: float = 1.0
+  # --- Reward: stay in place (owner request 2026-11-10): checkpoint 1500 of
+  # the first run turned 25-48 deg while crouching from standing.
+  yaw_rate_weight: float = -1.0  # per (rad/s)^2 of world yaw rate
+  planar_speed_weight: float = -2.0  # per (m/s)^2 of pelvis world planar speed
   # --- Episodes: joystick task, with a fallen height below the crouch -------
   episode_steps: int = 1000  # 20 s, bootstrapped timeout
   fallen_height: float = 0.30  # pelvis height; the crouch target is 0.52 m

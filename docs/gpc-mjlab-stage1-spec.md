@@ -1144,6 +1144,8 @@ gpc source defines this task.
 | Episodes | Joystick resets and 20 s timeout; fallen is pelvis below 0.30 m or uprightness below 0.6, terminated after 150 consecutive fallen steps or a joint 1 rad beyond its range |
 | Evaluation | Success after 8 s: alive, not fallen and both heights within 0.05 m of target |
 | Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
+| Stay in place (owner, 2026-11-10) | Added to the reward: `-1.0 * yaw_rate^2 - 2.0 * ‖v_xy‖^2`, world yaw rate (rad/s) and pelvis world planar velocity (m/s). The first run's checkpoint turned 25–48° while crouching from standing; evaluation reports heading change and drift from the reset pose |
+| Telemetry (owner, 2026-11-10) | The stay-in-place run trains without Miniverse while Miniverse is failing (`--no-miniverse`): local metrics, native checkpoints and checked exports only, no published checkpoints |
 
 Engineering choices and runs are recorded in
 [crouch-implementation.md](crouch-implementation.md).

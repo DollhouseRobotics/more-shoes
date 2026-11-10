@@ -5,7 +5,8 @@ Example:
     --run-dir runs/crouch --iterations 2000
 Re-running the same command resumes ``<run-dir>/resume.pt`` and the same
 Miniverse run; the stored configuration is authoritative. Requires
-MINIVERSE_API_TOKEN.
+MINIVERSE_API_TOKEN unless ``--no-miniverse`` (local metrics and exports
+only; the run directory keeps that mode on resume).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ def main() -> None:
   p.add_argument("--iterations", type=int, required=True, help="stop after this iteration")
   p.add_argument("--device", default=env_device())
   p.add_argument("--set", nargs="*", default=[], help="CrouchCfg overrides, key=json")
+  p.add_argument("--no-miniverse", action="store_true", help="offline run without Miniverse")
   args = p.parse_args()
   names = {f.name for f in fields(CrouchCfg)}
   overrides = {}
@@ -45,7 +47,7 @@ def main() -> None:
     cfg.validate()
     args.run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(json.dumps(cfg.to_dict(), indent=2))
-  run = CrouchRun(cfg, args.prior, args.run_dir, args.device, args.run_dir.name)
+  run = CrouchRun(cfg, args.prior, args.run_dir, args.device, args.run_dir.name, args.no_miniverse)
   print(
     json.dumps(
       {

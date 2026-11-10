@@ -39,13 +39,17 @@ def crouch_reward(
   soft_lo: torch.Tensor,
   soft_hi: torch.Tensor,
   contacts: torch.Tensor,
+  yaw_rate: torch.Tensor,
+  planar_velocity: torch.Tensor,
   cfg,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
   """Per-env reward terms, summed without dt scaling or env averaging.
 
   Gaussian kernels pull the pelvis and torso heights to their crouch targets;
   the regularizers are the joystick task's (physical joint-target change,
-  soft-limit violation, count of non-foot bodies in contact).
+  soft-limit violation, count of non-foot bodies in contact). The
+  stay-in-place terms penalize the squared world yaw rate (rad/s) and pelvis
+  world planar velocity (m/s).
   """
   over = (joint_pos - soft_hi).clamp_min(0) + (soft_lo - joint_pos).clamp_min(0)
 
@@ -58,5 +62,7 @@ def crouch_reward(
     "action_rate": cfg.action_rate_weight * target_rate.norm(dim=-1),
     "joint_limit": cfg.joint_limit_weight * over.sum(-1),
     "contact": cfg.contact_weight * contacts,
+    "yaw_rate": cfg.yaw_rate_weight * yaw_rate.square(),
+    "planar_speed": cfg.planar_speed_weight * planar_velocity.square().sum(-1),
   }
   return sum(terms.values()), terms

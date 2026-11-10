@@ -95,6 +95,8 @@ class CrouchRun(ColaRun):
     "survival_rate",
     "final_pelvis_height_m",
     "final_torso_height_m",
+    "final_heading_change_deg",
+    "final_drift_m",
     "policy/kl_base_sum",
     "training_state_preserved",
   )
@@ -102,6 +104,8 @@ class CrouchRun(ColaRun):
     "reward/task",
     "task/pelvis_height_m",
     "task/torso_height_m",
+    "task/yaw_rate_radps",
+    "task/planar_speed_mps",
     "task/fallen",
     "episodes/length_s",
     "policy/kl_base_sum",

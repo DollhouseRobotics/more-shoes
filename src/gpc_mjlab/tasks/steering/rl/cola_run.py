@@ -6,6 +6,12 @@ frozen prior's identity), ``miniverse-spool``, ``metrics.jsonl``,
 ``checkpoints/policy_*.pt``, ``exports/iter_*`` with one ledger entry in
 ``checkpoints.json`` per published step. Re-running with the same directory
 resumes the same Miniverse run; a different prior is refused.
+
+An offline run (owner decision 2026-11-10, while Miniverse was failing) binds
+no Miniverse run: ``offline.json`` replaces ``miniverse.json``, the source
+bundle is built but not uploaded, metrics go only to ``metrics.jsonl`` and
+exports are written and checked but not published. A run directory keeps the
+mode it was created with.
 """
 
 from __future__ import annotations
@@ -141,15 +147,28 @@ class ColaRun:
   def extra_provenance(self) -> dict:
     return {}
 
-  def __init__(self, cfg: ColaCfg, prior: Path, run_dir: Path, device: str, name: str):
+  def __init__(
+    self,
+    cfg: ColaCfg,
+    prior: Path,
+    run_dir: Path,
+    device: str,
+    name: str,
+    offline: bool = False,
+  ):
     self.cfg, self.run_dir, self.device, self.job_id = cfg, Path(run_dir), device, name
-    self.prior_path = Path(prior)
+    self.prior_path, self.offline = Path(prior), offline
+    self.binding_path = self.run_dir / ("offline.json" if offline else "miniverse.json")
+    other = self.run_dir / ("miniverse.json" if offline else "offline.json")
+    if other.exists():
+      raise ValueError(f"{self.run_dir} was created {'with' if offline else 'without'} Miniverse")
     self.trainer = self.make_trainer()
     self.run_dir.mkdir(parents=True, exist_ok=True)
-    self.binding_path = self.run_dir / "miniverse.json"
     self.binding = self._bind_miniverse()
     self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
-    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+    self.publisher = (
+      None if offline else CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+    )
     self.exporter: ProcessPoolExecutor | None = None
     self.exports: list[tuple[int, Future]] = []
     self.export_failures = 0
@@ -175,6 +194,11 @@ class ColaRun:
     built = self.source_bundle(
       self.run_dir / "bundle" / "source", bundle_id, {"iteration": 0, "job": self.job_id}, meta
     )
+    if self.offline:
+      binding = {"run_id": None, "bundle_id": bundle_id, "source_revision": None}
+      binding |= {"source_bundle": built, "prior": info, "provenance": prov}
+      self.binding_path.write_text(json.dumps(binding | {"created": time.time()}, indent=2))
+      return binding
     uploaded = upload_bundle(Path(built["archive"]), f"{bundle_id}:{built['archive_sha256']}")
     revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
     if uploaded.get("state") != "ready" or not revision:
@@ -221,7 +245,7 @@ class ColaRun:
     args = (str(self.run_dir), self.binding["bundle_id"], state, str(native), E.sha256(native))
     if self.exporter is None:
       record = self.export_fn(*args)
-      self.publisher.submit(record)
+      self._publish(record)
       self.log(self.export_metrics(record), it)
     else:
       self.exports.append((it, self.exporter.submit(self.export_fn, *args)))
@@ -238,8 +262,12 @@ class ColaRun:
           self.exporter.shutdown(wait=False)
           self.exporter = self._start_exporter()
         continue
-      self.publisher.submit(record)
+      self._publish(record)
       self.log(self.export_metrics(record), record["step"])
+
+  def _publish(self, record: dict) -> None:
+    if self.publisher is not None:
+      self.publisher.submit(record)
 
   def _start_exporter(self) -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
@@ -247,7 +275,8 @@ class ColaRun:
     )
 
   def log(self, metrics: dict, step: int) -> None:
-    metrics = metrics | self.publisher.summary()
+    if self.publisher is not None:
+      metrics = metrics | self.publisher.summary()
     metrics |= {
       "telemetry/flushes": float(self.telemetry.flushes),
       "telemetry/flush_failures": float(self.telemetry.flush_failures),
@@ -296,6 +325,7 @@ class ColaRun:
       self.drain_exports(wait=True)
       if self.exporter is not None:
         self.exporter.shutdown()
-      self.publisher.wait(3600)
-      self.log(self.publisher.summary(), t.iteration)
+      if self.publisher is not None:
+        self.publisher.wait(3600)
+        self.log(self.publisher.summary(), t.iteration)
       self.telemetry.close()

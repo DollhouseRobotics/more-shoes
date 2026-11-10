@@ -162,3 +162,34 @@ MUJOCO_GL=egl python mix_rollout.py \
   --weights 0 0.25 0.4 0.5 0.6 0.75 1 --both --seeds 4
 python3 tile.py mixfinal 4
 ```
+
+## Stay-in-place retrain (2026-11-10)
+
+Owner report: in the scheduled CoLA videos the robot turned whenever the
+crouch CoLA took over. Checkpoint 1500 turns by an amount relative to its
+own heading, not toward a world direction: its observation, history and
+task input are heading-invariant. Native MuJoCo, four start headings
+(0/90/180/270°) × four sampler seeds, crouch weight 1
+(`runs/crouch-mix-scripts/yaw_probe.py`, scratch):
+
+| Start | Turn while crouching, seeds 0–3 | Same for every start heading |
+| --- | --- | --- |
+| Standing, 8 s | −25°, −40°, −48°, −27° | yes |
+| Joystick walk 0.8 m/s for 3 s, hard switch, 5 s | −7°, +82°, +107°, +68° | 15 of 16 (one floating-point divergence) |
+
+The reward had no term against turning or planar motion. The retrain adds
+`yaw_rate_weight * yaw_rate^2 + planar_speed_weight * |v_xy|^2` (−1.0 and
+−2.0). From the measured turns (about 0.3–0.4 rad/s during the descent) that
+is about −0.1 to −0.16 per step against height terms near 2 per step, so it
+reshapes the descent without competing with the targets. The world yaw rate
+is the pelvis-frame free-joint angular velocity rotated to the world frame.
+`task/heading_change_rad` and `task/drift_m` are measured from the reset
+pose and reported at the end of evaluation as `final_heading_change_deg` and
+`final_drift_m`. Starts stay the standing reset; walking starts were not
+requested.
+
+The run trains without Miniverse (owner decision while Miniverse is
+failing). `ColaRun(offline=True)` writes `offline.json` instead of
+`miniverse.json`, builds the source bundle without uploading it, logs only
+to `metrics.jsonl` and writes and checks every export without publishing.
+A run directory refuses to resume in the other mode.
