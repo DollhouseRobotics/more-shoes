@@ -68,6 +68,8 @@ def main() -> None:
     if i % args.every:
       return
     if renderer is None:
+      model.vis.global_.offwidth = max(model.vis.global_.offwidth, args.width)
+      model.vis.global_.offheight = max(model.vis.global_.offheight, args.height)
       renderer = mujoco.Renderer(model, args.height, args.width)
       head = model.body("head_tilt_link").id
     pelvis = data.qpos[:3].copy()
