@@ -17,6 +17,7 @@ import torch
 
 os.environ.setdefault("MJLAB_WARP_QUIET", "1")
 
+import mujoco  # noqa: E402
 from mjlab.envs import ManagerBasedRlEnv  # noqa: E402
 from mjlab.utils.nan_guard import NanGuard  # noqa: E402
 
@@ -28,10 +29,18 @@ from gpc_mjlab.tasks.steering.steering_env_cfg import (  # noqa: E402
   dollhouse_g1_steering_env_cfg,
 )
 from gpc_mjlab.tasks.tracking.mdp import observations as O  # noqa: E402
+from gpc_mjlab.tasks.tracking.mdp.kinematics import Kinematics  # noqa: E402
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ  # noqa: E402
 from gpc_mjlab.tasks.tracking.rl.real_env import capture_set_const  # noqa: E402
 
-PRIVILEGED_DIM = 6
+PRIVILEGED_DIM = 7
+GAZE_BODIES = ("head_tilt_link", "left_ankle_roll_link", "right_ankle_roll_link")
+
+
+def forward_axis(q: torch.Tensor) -> torch.Tensor:
+  """World x axis of WXYZ body orientations."""
+  w, x, y, z = q.unbind(-1)
+  return torch.stack((1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)), -1)
 
 
 class SteeringEnv:
@@ -58,6 +67,10 @@ class SteeringEnv:
     self.noise = O.noise_scale(device)
     self.ctrl = self.robot.indexing.ctrl_ids
     self.commands = M.SteeringCommands(num_envs, device, cfg, seed)
+    # Head and ankle poses from the clean generalized state (MJLab body
+    # quantities lag one substep behind qpos/qvel).
+    mj = mujoco.MjModel.from_xml_path(str(G1.mjcf_path()))
+    self.kin = Kinematics(mj, G1.ACTION_JOINT_NAMES, GAZE_BODIES).to(device)
     n = num_envs
     self.history = torch.zeros(n, O.HISTORY, O.OBS_DIM, device=device)
     self.prev_action = torch.zeros(n, G1.NUM_ACTIONS, device=device)
@@ -109,7 +122,8 @@ class SteeringEnv:
         s[:, 9:10],
         s[:, 2:3],
         self.fallen_steps[:, None] / self.cfg.fallen_grace_steps,
-        self.commands.remaining[:, None] / self.cfg.command_max_steps,
+        self.commands.remaining[:, None] / self.cfg.idle_max_steps,
+        self.commands.gaze_remaining[:, None] / self.cfg.gaze_max_steps,
       ),
       -1,
     )
@@ -131,7 +145,8 @@ class SteeringEnv:
     """
     cfg = self.cfg
     s = self.state()
-    target_velocity, target_facing = self.commands.world()
+    target_velocity, target_facing, target_gaze = self.commands.world()
+    idle = self.commands.idle()
     tree_action = torch.empty_like(action)
     tree_action[:, self.a2t] = action
     self.env.step(tree_action)
@@ -145,11 +160,16 @@ class SteeringEnv:
     force = self.contact.data.force.norm(dim=-1)
     contacts = (force > cfg.contact_threshold_n).float().sum(-1)
     rate = (action - self.prev_action) * self.scale  # physical target change (rad)
+    bodies = self.kin(s_next)
+    head = forward_axis(bodies.quat[:, 0])
     reward, terms = M.steering_reward(
       yaw,
       s_next[:, 7:9],
       target_velocity,
       target_facing,
+      target_gaze,
+      head,
+      bodies.lin_vel[:, 1:],
       rate,
       q,
       self.soft_lo,
@@ -173,20 +193,39 @@ class SteeringEnv:
     limit = self.env.sim.model.actuator_forcerange[:, self.ctrl, 1]
     if limit.dim() == 1:
       limit = limit[None]
-    info = {f"reward/{k}": v for k, v in terms.items()} | {
-      "task/speed_error_mps": (vel.norm(dim=-1) - target_velocity.norm(dim=-1)).abs(),
-      "task/velocity_error_mps": (vel - target_velocity).norm(dim=-1),
-      "task/facing_error_rad": torch.acos(
-        (torch.stack((yaw.cos(), yaw.sin()), -1) * target_facing).sum(-1).clamp(-1, 1)
-      ),
-      "task/fallen": fallen.float(),
-      "task/terminated": terminated.float(),
-      "task/nonfoot_contacts": contacts,
-      "task/target_rate_rad_per_s": rate.norm(dim=-1) * POLICY_HZ,
-      "real/actuator_saturation": (act_force.abs() >= 0.99 * limit).float().mean(-1),
-      "real/action_abs_mean": action.abs().mean(-1),
-      "real/pelvis_height_m": s_next[:, 2],
+    nan = torch.full_like(reward, float("nan"))
+    gaze_error = torch.acos((head * target_gaze).sum(-1).clamp(-1, 1))
+    head_yaw = torch.atan2(head[:, 1], head[:, 0]) - yaw
+    idle_info = {  # NaN outside zero-speed commands; averaged over idle steps
+      "idle/gaze_error_rad": gaze_error,
+      "idle/gaze_target_yaw_rad": self.commands.gaze[:, 0].abs(),
+      "idle/head_yaw_from_pelvis_rad": torch.atan2(head_yaw.sin(), head_yaw.cos()).abs(),
+      "idle/head_pitch_rad": torch.asin(head[:, 2].clamp(-1, 1)),
+      "idle/pelvis_speed_mps": s_next[:, 7:9].norm(dim=-1),
+      "idle/ankle_speed_mps": bodies.lin_vel[:, 1:, :2].norm(dim=-1).sum(-1),
+      "idle/pelvis_yaw_rate_rad_per_s": s_next[:, 12].abs(),
+      "idle/pelvis_height_m": s_next[:, 2],
     }
+    info = (
+      {f"reward/{k}": v for k, v in terms.items()}
+      | {k: torch.where(idle, v, nan) for k, v in idle_info.items()}
+      | {
+        "task/idle_fraction": idle.float(),
+        "task/gaze_error_rad": gaze_error,
+        "task/speed_error_mps": (vel.norm(dim=-1) - target_velocity.norm(dim=-1)).abs(),
+        "task/velocity_error_mps": (vel - target_velocity).norm(dim=-1),
+        "task/facing_error_rad": torch.acos(
+          (torch.stack((yaw.cos(), yaw.sin()), -1) * target_facing).sum(-1).clamp(-1, 1)
+        ),
+        "task/fallen": fallen.float(),
+        "task/terminated": terminated.float(),
+        "task/nonfoot_contacts": contacts,
+        "task/target_rate_rad_per_s": rate.norm(dim=-1) * POLICY_HZ,
+        "real/actuator_saturation": (act_force.abs() >= 0.99 * limit).float().mean(-1),
+        "real/action_abs_mean": action.abs().mean(-1),
+        "real/pelvis_height_m": s_next[:, 2],
+      }
+    )
     self.history = torch.cat((self.history[:, 1:], self._frame(s_next, action)[:, None]), 1)
     self.prev_action = action.clone()
     self.commands.advance(yaw)  # score the old command first, as the source does
@@ -229,6 +268,8 @@ class SteeringEnv:
           self.commands.facing[:, None],
           self.commands.velocity,
           self.commands.remaining[:, None].float(),
+          self.commands.gaze,
+          self.commands.gaze_remaining[:, None].float(),
         ),
         -1,
       ),

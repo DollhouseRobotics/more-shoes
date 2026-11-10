@@ -15,7 +15,7 @@ class ColaCfg:
   # --- Source: commands ---------------------------------------------------
   speed_min: float = 0.2
   speed_max: float = 1.5
-  stop_probability: float = 0.1
+  stop_probability: float = 0.3  # Decision (idle gaze): G1 gpc uses 0.1
   command_min_steps: int = 100
   command_max_steps: int = 250
   facing_change_probability: float = 0.5
@@ -31,6 +31,21 @@ class ColaCfg:
   joint_limit_weight: float = -10.0
   contact_weight: float = -0.1
   contact_threshold_n: float = 1.0
+  # --- Decision (owner, 2026-11-10): idle gaze -----------------------------
+  idle_min_steps: int = 150  # zero-speed commands last 3-10 s
+  idle_max_steps: int = 500
+  gaze_min_steps: int = 75  # a look target is held 1.5-4 s
+  gaze_max_steps: int = 200
+  gaze_center_probability: float = 0.25
+  gaze_yaw_max: float = 1.0  # rad from the commanded facing
+  gaze_pitch_min: float = -0.3  # rad, positive up
+  gaze_pitch_max: float = 0.2
+  gaze_weight: float = 1.0
+  gaze_width: float = 0.1  # exp((cos(gaze error) - 1) / width)
+  still_weight: float = 1.0
+  still_sigma: float = 0.1  # m/s
+  foot_slip_weight: float = -1.0  # per m/s of summed planar ankle speed
+  settle_facing_rad: float = 0.35
   # --- Source: episodes -----------------------------------------------------
   episode_steps: int = 1000  # 20 s
   fallen_height: float = 0.45  # pelvis height

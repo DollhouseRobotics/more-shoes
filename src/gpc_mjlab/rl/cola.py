@@ -2,11 +2,12 @@
 
 Joystick RLFT follows the G1 gpc steering implementation (spec "Joystick
 RLFT"): every layer of the frozen prior's causal transformer gets a DoRA
-residual whose rank-space activations are FiLM-modulated by the 4-D local
-command, ``layer(x) + m * normalize(scale * (FiLM(x A, c)) B)`` (upstream
-ProtoMotions ``TransformerLayerWithDoRA``, reimplemented here). ``m`` starts
-at zero, so the adapted policy is exactly the base prior at initialization
-and the first update learns ``m``.
+residual whose rank-space activations are FiLM-modulated by the local
+command (G1 gpc: 4-D velocity and facing; ours adds the 3-D idle gaze),
+``layer(x) + m * normalize(scale * (FiLM(x A, c)) B)`` (upstream ProtoMotions
+``TransformerLayerWithDoRA``, reimplemented here). ``m`` starts at zero, so
+the adapted policy is exactly the base prior at initialization and the first
+update learns ``m``.
 
 The prior's observation encoder, token embedding, positions, head and
 observation statistics, and the frozen Stage 1.5 decoder, never change.
@@ -27,7 +28,9 @@ from torch import nn
 from gpc_mjlab.rl import prior as P
 from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker
 
-COMMAND_DIM = 4  # local commanded velocity (x, y) and commanded facing (cos, sin)
+# Local commanded velocity (x, y), facing (cos, sin), gaze direction (cos, sin)
+# and gaze pitch; see ``SteeringCommands.local``.
+COMMAND_DIM = 7
 
 
 class DoRA(nn.Module):

@@ -183,7 +183,7 @@ class ColaTrainer:
       ).items():
         rows.setdefault(k, []).append(v)
       all_tokens.append(tokens)
-      diag = {k: v.mean() for k, v in out["info"].items()} | {
+      diag = {k: v.nanmean() for k, v in out["info"].items()} | {
         "reward/task": out["reward"].mean(),
         "reward/shaped": shaped.mean(),
         "policy/entropy_sum": entropy.mean(),
@@ -372,6 +372,7 @@ class ColaTrainer:
     before = self.fingerprint()
     devices = [torch.device(self.device)] if self.device.startswith("cuda") else []
     totals: dict[str, torch.Tensor] = {}
+    weights: dict[str, torch.Tensor] = {}
     with torch.random.fork_rng(devices=devices):
       torch.manual_seed(cfg.eval_seed)
       env.commands.gen.manual_seed(cfg.eval_seed + 1)
@@ -392,9 +393,10 @@ class ColaTrainer:
           "policy/entropy_sum": entropy,
           "policy/kl_base_sum": kl,
         }
-        for k, v in values.items():
-          totals[k] = totals.get(k, 0.0) + (v * w).sum()
-        totals["_w"] = totals.get("_w", 0.0) + w.sum()
+        for k, v in values.items():  # idle/* metrics are NaN outside idle steps
+          wk = w * v.isfinite()
+          totals[k] = totals.get(k, 0.0) + (v.nan_to_num() * wk).sum()
+          weights[k] = weights.get(k, 0.0) + wk.sum()
         toks.append(tokens[alive])
         alive &= ~out["terminated"]
       info = out["info"]
@@ -406,8 +408,7 @@ class ColaTrainer:
         & (info["task/facing_error_rad"] < 0.35)
       )
     prefix = "eval_base" if base else "eval"
-    wsum = totals.pop("_w")
-    metrics = {f"{prefix}/{k}": float(v / wsum) for k, v in totals.items()}
+    metrics = {f"{prefix}/{k}": float(v / weights[k]) for k, v in totals.items()}
     metrics |= {
       f"{prefix}/success_rate": float(success.float().mean()),
       f"{prefix}/survival_rate": float(alive.float().mean()),

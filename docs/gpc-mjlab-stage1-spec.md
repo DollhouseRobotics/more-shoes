@@ -1097,3 +1097,23 @@ action-rate term uses the physical target change of the executed normalized
 action times the nominal action scale. No motion corpus or reference teacher
 is used. Engineering choices are recorded in
 [rlft-implementation.md](rlft-implementation.md).
+
+### Idle gaze extension
+
+Decision (owner, 2026-11-10): at zero commanded speed the joystick policy
+should stand still and look around naturally. Extend the task with a gaze
+command and idle-only rewards. These are our choices, not G1 gpc or paper
+settings; the rest of the joystick contract above is unchanged.
+
+| Component | Selected contract |
+| --- | --- |
+| Command | 7-D local command: the 4-D velocity and facing, plus the gaze direction's horizontal (cos, sin) in robot-yaw axes and its pitch (rad, positive up). The gaze is a yaw offset from the commanded facing and a pitch |
+| Command sampling | Stop probability 0.3 (G1 gpc 0.1); a zero-speed command lasts 150–500 control steps, a moving one 100–250. Every new command looks straight ahead. While stopped, a new look target is drawn every 75–200 steps: centred with probability 0.25, else yaw uniform in ±1.0 rad and pitch uniform in [−0.3, 0.2] rad. Moving commands always look straight ahead |
+| Gaze reward | `exp((cos(gaze error) − 1) / 0.1)` between the head link's forward (x) axis and the target direction, at every step |
+| Idle rewards | Once a zero-speed command is faced within 0.35 rad: `exp(−(pelvis speed / 0.1 m/s)^2)` and −1 per m/s of summed planar ankle-roll link speed. Turning in place is not penalized for stepping |
+| Controller | While standing, a look stick aims the gaze; when it is centred and auto look is on (default), the controller draws look targets from the training distribution |
+
+The head-pan action reaches only ±0.5 rad (action scale 0.1, clip 5), so
+larger look angles need waist yaw. The prior and decoder are frozen; whether
+they can express head and waist turns while standing is measured, not
+assumed.

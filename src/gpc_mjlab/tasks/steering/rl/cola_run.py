@@ -63,6 +63,7 @@ def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sh
     {"iteration": it},
     cfg.speed_max,
     embodiment_from=Path(run_dir) / "bundle" / "source" / "embodiment",
+    gaze=X.gaze_constants(cfg),
   )
   onnx = Path(info["onnx"])
   record = {
@@ -96,6 +97,7 @@ def export_metrics(record: dict) -> dict:
   for i, seg in enumerate(loop["segments"]):
     out[f"export/closed_loop_seg{i}_forward_mps"] = seg["mean_body_velocity_second_half"][0]
     out[f"export/closed_loop_seg{i}_left_mps"] = seg["mean_body_velocity_second_half"][1]
+    out[f"export/closed_loop_seg{i}_look_yaw_range_rad"] = seg["look_yaw_range_rad"]
   return out
 
 
@@ -138,6 +140,7 @@ class ColaRun:
       {"iteration": 0, "job": self.job_id},
       meta,
       self.cfg.speed_max,
+      gaze=X.gaze_constants(self.cfg),
     )
     uploaded = upload_bundle(Path(built["archive"]), f"{bundle_id}:{built['archive_sha256']}")
     revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
@@ -234,6 +237,10 @@ class ColaRun:
       "survival_rate",
       "task/velocity_error_mps",
       "task/facing_error_rad",
+      "idle/gaze_error_rad",
+      "idle/head_yaw_from_pelvis_rad",
+      "idle/pelvis_speed_mps",
+      "idle/ankle_speed_mps",
       "policy/kl_base_sum",
       "training_state_preserved",
     )
@@ -264,6 +271,7 @@ class ColaRun:
           "reward/task",
           "task/velocity_error_mps",
           "task/facing_error_rad",
+          "idle/gaze_error_rad",
           "episodes/length_s",
           "policy/kl_base_sum",
           "actor/updates",
