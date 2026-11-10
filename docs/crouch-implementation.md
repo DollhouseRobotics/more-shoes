@@ -193,3 +193,87 @@ failing). `ColaRun(offline=True)` writes `offline.json` instead of
 `miniverse.json`, builds the source bundle without uploading it, logs only
 to `metrics.jsonl` and writes and checks every export without publishing.
 A run directory refuses to resume in the other mode.
+
+### Stay-in-place run (2026-11-10, stopped at plateau, iteration 1756)
+
+| Item | Value |
+| --- | --- |
+| Host | Vast 60025523 (offer 55797046): 1 × RTX 4090, Malaysia, driver 595.104.02, 848/759 Mb/s, $0.46/h with 120 GB disk. Cheaper hosts failed first: Vietnam offer 59711098 stalled for 10 min on Ubuntu mirror timeouts and India offer 58648391 never started; both were destroyed |
+| Host setup | Ubuntu sources switched to `https://mirrors.edge.kernel.org/ubuntu/` (plain-HTTP mirrors crawled at a few kB/s); `libegl1 python3.12-dev libgl1 libopengl0` (PyOpenGL's EGL path needs `libGL`, which ffmpeg had pulled in before); `uv sync --frozen --extra cu130` |
+| Code | Local `3642b49` (clean tree, recorded in `offline.json`) |
+| Prior | Stage 2 `stage2-w1024-noadv` checkpoint 23000, sha256 `6619dfc6…a811` |
+| Telemetry | Offline (`--no-miniverse`), no Miniverse token on the host |
+| Throughput | 7.1 s per iteration |
+
+```bash
+gpc-train-crouch --prior /root/priors/stage2_w1024_noadv_policy_0023000.pt \
+  --run-dir runs/crouch-stay-s2noadv-23000 --iterations 2000 --device cuda:0 --no-miniverse
+```
+
+Smoke run first (`runs/crouch-stay-smoke`, 1024 envs, intervals 5, 10
+iterations then resumed to 15): offline binding with `run_id` null, exports
+5 and 10 with 0 parity token mismatches and no closed-loop falls, resume at
+iteration 10, KL to the base rising from 2.8e-4 to 1.7e-3, training state
+preserved at every evaluation.
+
+The plateau rule (as before, plus under 1° heading-change and 0.02 m drift
+improvement) held at the 1700 evaluation: 1300–1700 against 800–1200 gave
++0.61% task reward, no success gain, 1.4 mm and 2.6 mm height progress, a
+worse mean heading change (21.2° vs 20.3°) and 0.004 m less drift. The
+trainer received SIGINT at iteration 1756 and drained its exports; the
+final checkpoint is `latest.pt` at iteration 1700 (native sha256
+`aefec522…51fa`).
+
+| Evaluation | Iteration 0 | Iteration 1700 | First run, iteration 1500 |
+| --- | --- | --- | --- |
+| Task reward per step (new reward) | −1.10 | 1.880 | — |
+| Success rate | 0.008 | 0.99 | 1.0 |
+| Survival over 8 s | 0.992 | 1.0 | 1.0 |
+| Final pelvis / torso CoM height | 0.764 / 0.986 m | 0.525 / 0.702 m | 0.527 / 0.701 m |
+| Heading change from reset after 8 s | 62.7° | 21.9° | not measured |
+| Planar drift from reset after 8 s | 1.59 m | 0.13 m | not measured |
+| Non-foot contacts per step | — | 0 | 0.001 |
+| KL to the base | 0 | 0.49 | 0.39 |
+
+The frozen prior itself wanders while standing (62.7° and 1.6 m in 8 s,
+mean yaw rate 0.53 rad/s), so most of the first run's turning was inherited
+drift that its reward never penalized. Over iterations 1601–1700 the
+training rollouts averaged 0.115 rad/s yaw rate and 0.068 m/s planar speed,
+no fallen steps and 0.011% actuator saturation. All 18 evaluations preserved
+the training state; there were no export failures. Export 1700: 0 parity
+token mismatches, closed loop without a fall (final pelvis 0.509 and 0.514 m).
+
+Native MuJoCo heading probe (`yaw_probe.py`, as above) on checkpoint 1700:
+
+| Start | First run, checkpoint 1500 | Checkpoint 1700 |
+| --- | --- | --- |
+| Standing, 8 s | −25°, −40°, −48°, −27° | −25°, −18°, −27°, −23° |
+| Joystick walk, hard switch, 5 s | −7°, +82°, +107°, +68° | −6°, +16°, +16°, −3° |
+
+The turn stays relative (identical for every start heading). Mixing in from
+a walk now turns at most 16°; from standing a consistent right turn of about
+20–25° remains, which the quadratic yaw-rate penalty did not remove.
+
+Records (native checkpoints 500/1000/1500/latest, `resume.pt`, config,
+`offline.json`, metrics, preservation ledger, export reports, the final
+export bundle and the filtered log) are in
+`runs/crouch-stay-s2noadv-23000-records/` on the orb of thread
+T-80c884d6-6c3d-4dcd-8212-f18d546f4178, all 62 files sha256-verified
+against the host (`records.sha256`). They are not in Git. Host 60025523 was
+destroyed after about 4.0 h (about $1.90 including the two failed hosts) and
+its SSH key deleted.
+
+In the walk → crouch → walk → get-down → walk schedule (joystick 0.8 m/s
+forward throughout, cosine blends 3–5 s and 8–10 s, get-down CoLA run B
+checkpoint 1000 hard-switched at 13–19 s; `three_cola_video.py --third
+get-down --hold 6`, four sampler seeds), checkpoint 1700 against 1500:
+
+| Seed | Turn 3→8 s, old / new | Walking 10–13 s, old / new (m/s) | Lying after the switch, old / new |
+| --- | --- | --- | --- |
+| 0 | +2° / +16° | 0.88 / 1.04 | never / 4.2 s |
+| 1 | +128° / −24° | 0.58 / 0.73 | 3.9 s / 5.7 s |
+| 2 | +65° / +17° | −0.05 / 0.69 | 3.1 s / 5.5 s |
+| 3 | +54° / +22° | 0.07 / 0.99 | 3.2 s / 5.4 s |
+
+Every seed now walks again after the crouch, gets down and stands up again
+(1.7–2.9 s after switching back) and walks at 0.68–0.81 m/s.
