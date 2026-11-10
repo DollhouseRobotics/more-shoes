@@ -38,10 +38,13 @@ def run_url(run_id: str) -> str:
 
 
 class Telemetry:
-  def __init__(self, run_dir: Path, run_id: str, flush_seconds: float):
+  def __init__(self, run_dir: Path, run_id: str | None, flush_seconds: float):
+    """``run_id=None`` keeps metrics only in the local ``metrics.jsonl``."""
     self.run_dir = Path(run_dir)
-    self.run: TrainingRun = (
-      client().training(spool_dir=self.run_dir / "miniverse-spool").resume(run_id)
+    self.run: TrainingRun | None = (
+      None
+      if run_id is None
+      else client().training(spool_dir=self.run_dir / "miniverse-spool").resume(run_id)
     )
     self.lock = threading.Lock()  # SDK journal and flush, flusher-side only
     self._pending: list[tuple[dict, int]] = []
@@ -66,9 +69,12 @@ class Telemetry:
     with self._pending_lock:
       self.local.write(json.dumps({"step": step, "time": time.time(), "metrics": clean}) + "\n")
       self.local.flush()
-      self._pending.append((clean, step))
+      if self.run is not None:
+        self._pending.append((clean, step))
 
   def flush(self) -> bool:
+    if self.run is None:
+      return True
     with self.lock:
       with self._pending_lock:
         pending, self._pending = self._pending, []
