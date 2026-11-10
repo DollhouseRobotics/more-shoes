@@ -21,7 +21,7 @@ import imageio.v2 as imageio
 import mujoco
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from gpc_mjlab.tasks.steering.rl import cola_export as X
 from gpc_mjlab.tasks.steering.rl.cola_run import _policy_from_state
@@ -61,6 +61,7 @@ def main() -> None:
   policy = _policy_from_state(torch.load(args.native, map_location="cpu", weights_only=False))
   frames, state = [], {"i": 0, "seg": 0, "n": 0, "lookat": None}
   renderer, cam, head = None, mujoco.MjvCamera(), None
+  font = ImageFont.load_default(size=24)
   bounds = np.cumsum([round(s * 50) for s, _, _ in SCRIPT])
 
   def on_step(model, data, ctrl, metrics):
@@ -72,13 +73,17 @@ def main() -> None:
     if renderer is None:
       model.vis.global_.offwidth = max(model.vis.global_.offwidth, args.width)
       model.vis.global_.offheight = max(model.vis.global_.offheight, args.height)
+      model.vis.headlight.ambient[:] = 0.45  # display only; the robot meshes are dark
+      model.vis.headlight.diffuse[:] = 0.6
+      plane = model.geom_type == mujoco.mjtGeom.mjGEOM_PLANE
+      model.geom_rgba[plane] = (0.62, 0.64, 0.68, 1.0)
       renderer = mujoco.Renderer(model, args.height, args.width)
       head = model.body("head_tilt_link").id
     pelvis = data.qpos[:3].copy()
     look = pelvis if state["lookat"] is None else 0.9 * state["lookat"] + 0.1 * pelvis
     state["lookat"] = look
-    cam.lookat[:] = (look[0], look[1], 0.85)
-    cam.distance, cam.elevation, cam.azimuth = 3.0, -12.0, 150.0
+    cam.lookat[:] = (look[0], look[1], 0.75)
+    cam.distance, cam.elevation, cam.azimuth = 2.6, -10.0, 150.0
     renderer.update_scene(data, cam)
     scene = renderer.scene
     yaw, pitch = ctrl.last_gaze_world
@@ -103,10 +108,9 @@ def main() -> None:
     _, stick, facing = SCRIPT[min(seg, len(SCRIPT) - 1)]
     image = Image.fromarray(renderer.render())
     draw = ImageDraw.Draw(image)
-    draw.rectangle((0, 0, args.width, 34), fill=(0, 0, 0))
-    draw.text(
-      (12, 10), f"t={i / 50:5.1f} s  {caption(stick, facing, metrics)}", fill=(255, 255, 255)
-    )
+    draw.rectangle((0, 0, args.width, 44), fill=(0, 0, 0))
+    text = f"t={i / 50:5.1f} s   {caption(stick, facing, metrics)}"
+    draw.text((14, 10), text, fill=(255, 255, 255), font=font)
     frames.append(np.asarray(image))
 
   report = X.closed_loop_check(args.export, policy, script=SCRIPT, on_step=on_step)
