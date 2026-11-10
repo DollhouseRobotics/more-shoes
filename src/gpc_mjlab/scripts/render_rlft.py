@@ -55,7 +55,9 @@ def main() -> None:
   p.add_argument("--width", type=int, default=1280)
   p.add_argument("--height", type=int, default=720)
   p.add_argument("--every", type=int, default=2, help="render every Nth 50 Hz step")
+  p.add_argument("--threads", type=int, default=8, help="torch and ONNX Runtime CPU threads")
   args = p.parse_args()
+  torch.set_num_threads(args.threads)  # also sizes the ONNX Runtime session
   policy = _policy_from_state(torch.load(args.native, map_location="cpu", weights_only=False))
   frames, state = [], {"i": 0, "seg": 0, "n": 0, "lookat": None}
   renderer, cam, head = None, mujoco.MjvCamera(), None
