@@ -59,7 +59,7 @@ def neck_targets(state: torch.Tensor, command: torch.Tensor, pan_max: float, til
   c, s = q[:, 2].cos(), q[:, 2].sin()
   x, z = c * x - s * z, s * x + c * z
   pan = torch.atan2(y, x).clamp(-pan_max, pan_max)
-  tilt = (-torch.atan2(z, torch.hypot(x, y))).clamp(-tilt_max, tilt_max)
+  tilt = (-torch.atan2(z, (x * x + y * y).sqrt())).clamp(-tilt_max, tilt_max)
   return torch.stack((pan, tilt), -1)
 
 
