@@ -1141,4 +1141,6 @@ samples only −0.09 to −0.02 rad while standing. The motion corpus has no nec
 motion, so no fine-tuning of the token policy can turn the head. The neck
 therefore follows the gaze command analytically and is hidden from the CoLA's
 observation (table above). The gaze reward is back in the world frame,
-because the body no longer gains anything by turning toward a target.
+because the body no longer gains anything by turning toward a target. With the
+neck aiming at the world target, `idle/offcenter_look_error_rad` is the
+world gaze error on targets more than 0.3 rad off centre.

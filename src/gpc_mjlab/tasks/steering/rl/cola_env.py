@@ -213,13 +213,12 @@ class SteeringEnv:
     gaze_error = torch.acos((head * target_gaze).sum(-1).clamp(-1, 1))
     head_yaw = torch.atan2(head[:, 1], head[:, 0]) - yaw
     head_yaw = torch.atan2(head_yaw.sin(), head_yaw.cos())
-    look_error = torch.atan2((head_yaw - gaze[:, 0]).sin(), (head_yaw - gaze[:, 0]).cos()).abs()
     idle_info = {  # NaN outside zero-speed commands; averaged over idle steps
       "idle/gaze_error_rad": gaze_error,
       "idle/gaze_target_yaw_rad": gaze[:, 0].abs(),
       "idle/head_yaw_from_pelvis_rad": head_yaw.abs(),
       "idle/offcenter_look_error_rad": torch.where(
-        gaze[:, 0].abs() > OFFCENTER_GAZE_RAD, look_error, float("nan")
+        gaze[:, 0].abs() > OFFCENTER_GAZE_RAD, gaze_error, float("nan")
       ),
       "idle/arm_offset_rad": arm_offset.norm(dim=-1),
       "idle/head_pitch_rad": torch.asin(head[:, 2].clamp(-1, 1)),
