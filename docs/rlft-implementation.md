@@ -385,3 +385,90 @@ RLFT thread. All 91 files were sha256-verified against the host
 `.amp/in/artifacts/idle-gaze-after-it3814.mp4`. The video before training,
 from the iteration-4 smoke checkpoint, is `idle-gaze-before-it4.mp4` in the
 same directory.
+
+## Idle gaze, second iteration (offline, 2026-11-11)
+
+The owner asked to fix the first run's missing gaze, review rollout videos,
+change the task and relaunch runs as needed, and keep going until a joystick
+CoLA shows a good idle gaze. Miniverse stayed off (`--offline`).
+
+Reward-only attempt (commit `c277725`, runs `rlft-gaze2-kl01` and
+`rlft-gaze2-kl003`, KL weights 0.1 and 0.03). Gaze was scored in the pelvis
+frame with a wider kernel, at twice the weight, plus an arm-posture penalty.
+At iteration 400, both runs still had the prior's 0.63 rad off-centre look
+error. A probe of the frozen decoder over idle standing histories showed the
+cause. With any tokens, including tokens optimized for the joint, its
+head-pan target stays within −0.08 to +0.15 rad. The motion corpus has no neck
+motion. Both runs were stopped at about iteration 555. Their small records
+are in `runs/rlft-gaze2-*-records/`.
+
+Neck-controlled attempt (commits `170d40f`, `204ff56` and `2ecde45`; spec
+"Idle gaze extension"):
+
+- The neck follows the gaze command through an exact pan/tilt solve, both in
+  training and in the exported model. It accounts for the pelvis orientation
+  and the waist yaw, roll and pitch joints. Over 300 random poses checked
+  against MuJoCo forward kinematics, the largest pointing error was 1.4e-5°.
+- The CoLA sees the neck at the pose its own neck action commanded, so the
+  prior never sees neck angles absent from its corpus.
+- The gaze command slews at 1.5 rad/s. The CoLA learns stillness, planted
+  feet, arm posture and walking.
+
+Two runs were launched at 05:31 UTC. Both had the same configuration except
+the KL weight, and each ran on its own Vast RTX 4090 host.
+At the iteration-700 video review, both stood still with their arms down and
+their heads on the gaze ray. `rlft-gaze3-kl01` (KL 0.1) was kept: its KL was
+1.1 against 2.1, and it walked forward at 1.00 m/s against 0.75 m/s in the
+render. The eval differences were within noise. `rlft-gaze3-kl003` was
+stopped at iteration 780. Its records, including the iteration-700 video,
+are in `runs/rlft-gaze3-kl003-records/` (15 files, sha256-verified).
+
+The kept run plateaued at the iteration-2000 check. Its last five
+evaluations gained 0.8% in task reward over the five before. Velocity,
+facing, off-centre look and idle pelvis speed improved by 0.015 m/s,
+0.010 rad, 0.0003 rad and 0.006 m/s. After the iteration-2100 export
+finished, the trainer received SIGINT and stopped at iteration 2110. The one
+traceback in its log is that `KeyboardInterrupt`. Iterations averaged 8.0 s.
+Every side evaluation preserved the training state, and there were no
+export failures.
+
+| Evaluation | Frozen prior + neck (iteration 0) | First gaze run, 3814 | Iteration 2100 |
+| --- | --- | --- | --- |
+| Task reward per step | 1.883 | 3.260* | 3.503 |
+| Success rate | 0.047 | 0.633 | 0.727 |
+| Survival over 8 s | 0.992 | 0.992 | 1.0 |
+| Velocity error | 0.67 m/s | 0.34 m/s | 0.31 m/s |
+| Facing error | 1.18 rad | 0.20 rad | 0.22 rad |
+| Idle gaze error | 0.36 rad | 0.31 rad | 0.047 rad |
+| Off-centre gaze error (world) | 0.33 rad | n/a | 0.028 rad |
+| Idle arm offset | 1.44 rad | n/a | 0.62 rad |
+| Idle pelvis speed | 0.27 m/s | 0.10 m/s | 0.086 m/s |
+| Idle ankle speed | 0.51 m/s | 0.17 m/s | 0.15 m/s |
+| KL to the base | 0 | 1.70 | 1.15 |
+
+\* The first run's reward has different gaze terms; compare it only loosely.
+
+Final export (iteration 2100): native `latest.pt`, sha256 `e2702730…7b17`,
+ONNX `67ef9dd6…7b0b`. Export parity had 0 token mismatches over 32 samples,
+with a maximum action difference of 3.6e-6. The 700-step closed loop had no
+fall and one token mismatch. The 45 s render
+(`.amp/in/artifacts/idle-gaze-final-it2100.mp4`) ran the exported controller
+and ONNX model. It had no fall, and 5 of 2250 steps differed by a token, with
+actions matching to 2.9e-6. During the three idle segments the pelvis moved
+under 0.001 m/s, the head followed the gaze ray, and the neck plus waist yaw
+spanned 0.49, 1.67 and 2.09 rad. The arms hang relaxed. Forward walking
+reached 0.82 m/s against the 1.0 m/s command (0.97 m/s at iteration 1500),
+and the 0.6 m/s sideways walk reached 0.58 m/s. Remaining limitations: the
+torso stays square to the facing, so looking is head-only, and after walking
+the robot stops with one foot ahead of the other.
+
+The checkpoints (`latest.pt` = iteration 2100, `policy_0000500.pt` to
+`policy_0002000.pt`), `resume.pt`, metrics, ledgers, export reports, the
+final bundle `exports/iter_0002100/`, the filtered log and the render with
+its log are in `runs/rlft-gaze3-kl01-records/`. All 69 files were
+sha256-verified against the host. They are not in Git.
+
+Hosts: Vast 60160865 ran 03:51–10:28 UTC at $0.48/h, about $3.2. Vast
+60161232 ran 04:00–07:20 UTC at $0.51/h, about $1.7. A third rental,
+60160870, refused SSH and was destroyed within minutes. The total was
+about $5. All three hosts are destroyed.
