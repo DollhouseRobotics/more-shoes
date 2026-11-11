@@ -1137,10 +1137,30 @@ kept the off-centre look error at the prior's 0.63 rad through iteration 400.
 A probe of the frozen decoder over idle standing histories explained it.
 Whatever codes it is given, the decoder's head-pan target stays between
 −0.08 and +0.15 rad. Waist yaw can reach about ±0.75 rad, but the prior
-samples only −0.09 to −0.02 rad while standing. The motion corpus has no neck
-motion, so no fine-tuning of the token policy can turn the head. The neck
+samples only −0.09 to −0.02 rad while standing. Fine-tuning the token policy
+therefore cannot turn the head from standing. The neck
 therefore follows the gaze command analytically and is hidden from the CoLA's
 observation (table above). The gaze reward is back in the world frame,
 because the body no longer gains anything by turning toward a target. With the
 neck aiming at the world target, `idle/offcenter_look_error_rad` is the
 world gaze error on targets more than 0.3 rad off centre.
+
+Correction (2026-11-11): an earlier version of this revision said the motion
+corpus has no neck motion. A check of the `head_pan_joint` and
+`head_tilt_joint` channels (`dps`) at the pinned revisions shows that is false
+for every dataset except g1-crawl, whose neck is exactly zero:
+
+| Dataset | Hours | Clips with head-pan range > 0.1 rad | Head-pan \|p99\| / max | Standing frames: \|pan\| p90, share > 0.2 rad |
+| --- | --- | --- | --- | --- |
+| bones-15h-basic | 15.66 | 64% | 0.18 / 0.64 rad | 0.08 rad, 0.9% |
+| bones-floor | 15.67 | 82% | 0.57 / 1.05 rad | 0.08 rad, 1.7% |
+| bones-advanced | 24.54 | 65% | 0.43 / 1.25 rad | 0.11 rad, 4.7% |
+| g1-getups | 0.17 | 98% | 0.70 / 1.54 rad | — |
+| g1-crawl | 0.09 | 0% (all zero) | 0 / 0 rad | — |
+
+Standing frames have pelvis planar speed below 0.1 m/s and pelvis height
+above 0.6 m. Head tilt sits around +0.29 rad (looking down) in every bones
+set. The decoder limit measured above stands. Its likely causes are small
+head turns in standing reference motion and the tracking reward's weak head
+signal: there is no joint-position term, and the head is one of 15 bodies in
+the orientation mean. This is a hypothesis; no tracker run has tested it.

@@ -398,8 +398,10 @@ frame with a wider kernel, at twice the weight, plus an arm-posture penalty.
 At iteration 400, both runs still had the prior's 0.63 rad off-centre look
 error. A probe of the frozen decoder over idle standing histories showed the
 cause. With any tokens, including tokens optimized for the joint, its
-head-pan target stays within −0.08 to +0.15 rad. The motion corpus has no neck
-motion. Both runs were stopped at about iteration 555. Their small records
+head-pan target stays within −0.08 to +0.15 rad. The corpus does contain neck
+motion (see the spec's "Idle gaze extension" for the per-dataset check), but
+standing clips turn the head only slightly, and the tracking reward sees the
+head as one of 15 body orientations. Both runs were stopped at about iteration 555. Their small records
 are in `runs/rlft-gaze2-*-records/`.
 
 Neck-controlled attempt (commits `170d40f`, `204ff56` and `2ecde45`; spec

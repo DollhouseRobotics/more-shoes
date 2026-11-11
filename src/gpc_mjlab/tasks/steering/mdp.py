@@ -10,11 +10,12 @@ Our extension (owner decision 2026-11-10, spec "Idle gaze"): a gaze command
 straight ahead while moving and, at zero commanded speed, jumps to random
 look targets; a gaze reward on the head link's forward axis, stillness and
 planted-feet terms once a stopped robot faces its command, and an
-arm-posture penalty. The frozen decoder cannot turn the neck (its motion
-corpus has no neck motion), so the two neck joints follow the gaze command
-analytically (``neck_targets``) and the CoLA observes them at the pose its
-own neck actions command (``mask_neck``); the gaze command slews toward
-each new look target at ``gaze_rate`` (owner-approved iteration, 2026-11-11).
+arm-posture penalty. The frozen decoder cannot turn the neck from a standing
+state (measured; the corpus has neck motion, but little while standing), so
+the two neck joints follow the gaze command analytically (``neck_targets``)
+and the CoLA observes them at the pose its own neck actions command
+(``mask_neck``); the gaze command slews toward each new look target at
+``gaze_rate`` (owner-approved iteration, 2026-11-11).
 """
 
 from __future__ import annotations
