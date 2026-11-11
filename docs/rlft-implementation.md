@@ -302,3 +302,86 @@ filtered log are in `runs/rlft-cola-s2noadv-23000-records/` on the orb of the
 joystick RLFT thread, sha256-verified against the host (`records.sha256`).
 They are not in Git. Host 59644976 was destroyed after about 5.2 h, about
 $2 of compute.
+
+## Idle gaze run (offline, launched 2026-11-10)
+
+The owner chose the gaze-command approach for idle behaviour (spec section
+"Idle gaze extension"). While the commanded speed is zero, the robot should
+stand still and look at sampled targets. The command adds gaze direction and
+pitch. An idle gaze reward is computed on the head link's forward axis. There
+is also an idle stillness reward and a foot-slip penalty, both gated on the
+facing being settled. The owner then said not to use Miniverse, because
+Miniverse bundle uploads failed with "Modal bundle job returned HTTP 404". The
+run used `gpc-train-rlft --offline`. It built the same bundles and exports
+with their parity and closed-loop checks, but it created no Miniverse run and
+published nothing. `miniverse.json` records `offline: true` and
+`run_id: null`.
+
+- Host: Vast 60106335, 1× RTX 4090, 32 cores, $0.56/h with storage. It ran
+  18:23 UTC on 2026-11-10 to 03:28 UTC on 2026-11-11, about 9.1 h and $5,
+  including setup, the smoke and the render.
+- Code: training ran local commit `9f01e75` (clean tree, recorded in
+  `miniverse.json`). The render used the script fixes `d2a00d2` and `31f076a`,
+  which change only `render_rlft.py`.
+- Prior: `stage2_w1024_noadv_policy_0023000.pt`, sha256 `6619dfc6…a811`,
+  frozen teacher `stage15_policy_0003000.pt`. Seeds: train 1729, eval 99173.
+- Smoke: an offline run of 4 iterations, then a resume to 6. Every side
+  evaluation preserved the training state. The export at iteration 4 had 0
+  parity token mismatches, and its closed loop had 0 token mismatches and no
+  fall.
+
+The run went to its normal end at iteration 3814. The plateau monitor never
+fired. Its last check, at iteration 3300, compared the five evaluations from
+2900 to 3300 with the five before them and found a task-reward gain of 1.47%,
+above the 1% threshold. The trainer exited cleanly after exporting iteration
+3814, with no traceback. Iterations averaged 7.7 s. The trainer stayed at 164
+threads for the whole run. There were 0 export failures, and every one of
+the side evaluations preserved the training state.
+
+| Evaluation | Iteration 0 (frozen prior) | Iteration 3814 |
+| --- | --- | --- |
+| Task reward per step | 1.304 | 3.260 |
+| Success rate | 0.086 | 0.633 |
+| Survival over 8 s | 0.992 | 0.992 |
+| Velocity error | 0.73 m/s | 0.34 m/s |
+| Facing error | 1.36 rad | 0.20 rad |
+| Idle gaze error | 1.49 rad | 0.31 rad |
+| Idle head yaw from pelvis | 0.12 rad | 0.06 rad |
+| Idle pelvis speed | 0.34 m/s | 0.10 m/s |
+| Idle ankle speed | 0.69 m/s | 0.17 m/s |
+| KL to the base | 0 | 1.70 |
+
+The policy learned to stand still but not to look around. Idle pelvis and
+ankle speed fell to about a third of the prior's. The gaze error fell from
+1.49 to 0.31 rad, but most of that drop comes from not drifting or turning
+away. A head held level along the commanded facing would score about 0.23 rad
+under this target distribution; that figure is from a scratch simulation of
+the sampler. The trained head turns only 0.06 rad from the pelvis on average.
+The closed-loop render tells the same story. Its idle segments had sampled
+targets spanning 26–60°, but waist yaw plus head pan moved over only 4°, 12°
+and 12°. In the video the robot stands in place, with no fall, through all
+three idle segments and walks the forward and right segments. Its torso and
+head barely follow the gaze ray. It also holds its forearms raised in front of
+its chest, both idle and walking; the prior keeps its arms down. Likely next
+steps are to make gaze tracking matter more than stillness: a larger gaze
+weight or wider kernel, scoring gaze relative to the pelvis, and checking that
+the head-pan and waist-yaw tokens are reachable under the KL budget.
+
+Final export (iteration 3814): native `policy_0003814.pt`, sha256
+`3e010bb8…d80f`, ONNX `a31baca7…135d`. Export parity had 0 token mismatches
+over 32 samples, with a maximum action difference of 3.3e-6. The 700-step
+closed loop had 0 token mismatches and no fall. The 2250-step render of the
+same export had no fall and a maximum action difference of 3.1e-6. Two of its
+steps differed by a token between ONNX and native inference, consistent with
+FSQ rounding near a bin edge. `checkpoints/latest.pt` holds iteration 3800,
+because the final stop wrote only the numbered checkpoint.
+
+The native checkpoints (`latest.pt`, `policy_0000500.pt` through
+`policy_0003814.pt`), `resume.pt`, the ledgers, metrics, export reports, the
+final bundle `exports/iter_0003814/`, the filtered log and the render with its
+log are in `runs/rlft-gaze-s2noadv-23000-records/` on the orb of the joystick
+RLFT thread. All 91 files were sha256-verified against the host
+(`records.sha256`). They are not in Git. The video is
+`.amp/in/artifacts/idle-gaze-after-it3814.mp4`. The video before training,
+from the iteration-4 smoke checkpoint, is `idle-gaze-before-it4.mp4` in the
+same directory.
