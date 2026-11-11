@@ -1109,7 +1109,8 @@ settings; the rest of the joystick contract above is unchanged.
 | --- | --- |
 | Command | 7-D local command: the 4-D velocity and facing, plus the gaze direction's horizontal (cos, sin) in robot-yaw axes and its pitch (rad, positive up). The gaze is a yaw offset from the commanded facing and a pitch |
 | Command sampling | Stop probability 0.3 (G1 gpc 0.1); a zero-speed command lasts 150–500 control steps, a moving one 100–250. Every new command looks straight ahead. While stopped, a new look target is drawn every 75–200 steps: centred with probability 0.25, else yaw uniform in ±1.0 rad and pitch uniform in [−0.3, 0.2] rad. Moving commands always look straight ahead |
-| Gaze reward | `exp((cos(gaze error) − 1) / 0.1)` between the head link's forward (x) axis and the target direction, at every step |
+| Gaze reward | `2 · exp((cos(gaze error) − 1) / 0.25)` between the head link's forward (x) axis and the target direction, both in the pelvis yaw frame (the target is the commanded yaw offset and pitch), at every step. The first run used weight 1, width 0.1 and the world frame |
+| Arm posture | −0.05 per rad² of summed squared shoulder, elbow and wrist offsets from the default pose, at every step (added for the second run) |
 | Idle rewards | Once a zero-speed command is faced within 0.35 rad: `exp(−(pelvis speed / 0.1 m/s)^2)` and −1 per m/s of summed planar ankle-roll link speed. Turning in place is not penalized for stepping |
 | Controller | While standing, a look stick aims the gaze; when it is centred and auto look is on (default), the controller draws look targets from the training distribution |
 
@@ -1117,3 +1118,14 @@ The head-pan action reaches only ±0.5 rad (action scale 0.1, clip 5), so
 larger look angles need waist yaw. The prior and decoder are frozen; whether
 they can express head and waist turns while standing is measured, not
 assumed.
+
+Revision (owner, 2026-11-11, after the first run): the first policy stood
+still but did not look. Its waist yaw plus head pan moved over 0.07 rad while
+targets moved over 0.56 rad, and it raised both arms forward to shoulder
+height while idle. The owner asked to fix this and iterate until the idle gaze
+works. The reward now measures gaze in the pelvis frame, so turning the pelvis
+toward a target no longer helps. It has a wider kernel that still gives a
+gradient at 1 rad errors, twice the weight, and an arm-posture penalty.
+Evaluations report `idle/offcenter_look_error_rad`: the head-from-pelvis yaw
+error on look targets more than 0.3 rad off centre, the targets the mean gaze
+error hid.
