@@ -35,6 +35,10 @@ from gpc_mjlab.tasks.tracking.rl.real_env import capture_set_const  # noqa: E402
 
 PRIVILEGED_DIM = 7
 GAZE_BODIES = ("head_tilt_link", "left_ankle_roll_link", "right_ankle_roll_link")
+ARM_JOINTS = tuple(
+  n for n in G1.ACTION_JOINT_NAMES if "shoulder" in n or "elbow" in n or "wrist" in n
+)
+OFFCENTER_GAZE_RAD = 0.3  # look targets scored by idle/offcenter_look_error_rad
 
 
 def forward_axis(q: torch.Tensor) -> torch.Tensor:
@@ -59,6 +63,7 @@ class SteeringEnv:
     self.default_q = torch.tensor(
       [G1.DEFAULT_JOINT_POS[n] for n in G1.ACTION_JOINT_NAMES], device=device
     )
+    self.arm = torch.tensor([G1.ACTION_JOINT_NAMES.index(n) for n in ARM_JOINTS], device=device)
     self.scale = torch.tensor([G1.ACTION_SCALE[n] for n in G1.ACTION_JOINT_NAMES], device=device)
     soft = self.robot.data.soft_joint_pos_limits[0][self.a2t]
     hard = self.robot.data.joint_pos_limits[0][self.a2t]
@@ -162,12 +167,14 @@ class SteeringEnv:
     rate = (action - self.prev_action) * self.scale  # physical target change (rad)
     bodies = self.kin(s_next)
     head = forward_axis(bodies.quat[:, 0])
+    gaze = self.commands.gaze.clone()
+    arm_offset = (q - self.default_q)[:, self.arm]
     reward, terms = M.steering_reward(
       yaw,
       s_next[:, 7:9],
       target_velocity,
       target_facing,
-      target_gaze,
+      gaze,
       head,
       bodies.lin_vel[:, 1:],
       rate,
@@ -175,6 +182,7 @@ class SteeringEnv:
       self.soft_lo,
       self.soft_hi,
       contacts,
+      arm_offset,
       cfg,
     )
     fallen = (s_next[:, 2] < cfg.fallen_height) | (
@@ -196,10 +204,16 @@ class SteeringEnv:
     nan = torch.full_like(reward, float("nan"))
     gaze_error = torch.acos((head * target_gaze).sum(-1).clamp(-1, 1))
     head_yaw = torch.atan2(head[:, 1], head[:, 0]) - yaw
+    head_yaw = torch.atan2(head_yaw.sin(), head_yaw.cos())
+    look_error = torch.atan2((head_yaw - gaze[:, 0]).sin(), (head_yaw - gaze[:, 0]).cos()).abs()
     idle_info = {  # NaN outside zero-speed commands; averaged over idle steps
       "idle/gaze_error_rad": gaze_error,
-      "idle/gaze_target_yaw_rad": self.commands.gaze[:, 0].abs(),
-      "idle/head_yaw_from_pelvis_rad": torch.atan2(head_yaw.sin(), head_yaw.cos()).abs(),
+      "idle/gaze_target_yaw_rad": gaze[:, 0].abs(),
+      "idle/head_yaw_from_pelvis_rad": head_yaw.abs(),
+      "idle/offcenter_look_error_rad": torch.where(
+        gaze[:, 0].abs() > OFFCENTER_GAZE_RAD, look_error, float("nan")
+      ),
+      "idle/arm_offset_rad": arm_offset.norm(dim=-1),
       "idle/head_pitch_rad": torch.asin(head[:, 2].clamp(-1, 1)),
       "idle/pelvis_speed_mps": s_next[:, 7:9].norm(dim=-1),
       "idle/ankle_speed_mps": bodies.lin_vel[:, 1:, :2].norm(dim=-1).sum(-1),

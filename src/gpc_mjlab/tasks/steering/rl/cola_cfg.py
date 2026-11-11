@@ -40,12 +40,13 @@ class ColaCfg:
   gaze_yaw_max: float = 1.0  # rad from the commanded facing
   gaze_pitch_min: float = -0.3  # rad, positive up
   gaze_pitch_max: float = 0.2
-  gaze_weight: float = 1.0
-  gaze_width: float = 0.1  # exp((cos(gaze error) - 1) / width)
+  gaze_weight: float = 2.0  # first idle-gaze run: 1.0
+  gaze_width: float = 0.25  # exp((cos(gaze error) - 1) / width); first run: 0.1
   still_weight: float = 1.0
   still_sigma: float = 0.1  # m/s
   foot_slip_weight: float = -1.0  # per m/s of summed planar ankle speed
   settle_facing_rad: float = 0.35
+  arm_pose_weight: float = -0.05  # per rad^2 of arm offset from the default pose; first run: 0
   # --- Source: episodes -----------------------------------------------------
   episode_steps: int = 1000  # 20 s
   fallen_height: float = 0.45  # pelvis height

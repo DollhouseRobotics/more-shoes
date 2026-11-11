@@ -8,8 +8,9 @@ the pelvis (root) yaw, as the source uses its root IMU yaw.
 Our extension (owner decision 2026-11-10, spec "Idle gaze"): a gaze command
 (yaw offset from the commanded facing and pitch, positive up) that is
 straight ahead while moving and, at zero commanded speed, jumps to random
-look targets; an idle gaze reward on the head link's forward axis, and
-stillness and planted-feet terms once a stopped robot faces its command.
+look targets; a gaze reward on the head link's forward axis in the pelvis
+yaw frame, stillness and planted-feet terms once a stopped robot faces its
+command, and an arm-posture penalty (second idle-gaze run, 2026-11-11).
 """
 
 from __future__ import annotations
@@ -157,7 +158,7 @@ def steering_reward(
   velocity: torch.Tensor,
   target_velocity: torch.Tensor,
   target_facing: torch.Tensor,
-  target_gaze: torch.Tensor,
+  gaze: torch.Tensor,
   head_forward: torch.Tensor,
   foot_velocity: torch.Tensor,
   target_rate: torch.Tensor,
@@ -165,6 +166,7 @@ def steering_reward(
   soft_lo: torch.Tensor,
   soft_hi: torch.Tensor,
   contacts: torch.Tensor,
+  arm_offset: torch.Tensor,
   cfg,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
   """Per-env reward terms, summed without dt scaling or env averaging.
@@ -173,8 +175,11 @@ def steering_reward(
   the physical joint-target change since the previous executed step (rad);
   ``contacts`` counts non-foot bodies in contact. Direction is disabled when
   commanded or measured speed is below ``near_zero_speed``; stops still
-  reward facing and speed. ``head_forward`` is the head link's world x axis
-  and ``foot_velocity`` (N, 2, 3) the ankle-roll link-origin velocities.
+  reward facing and speed. ``head_forward`` is the head link's world x axis,
+  scored in the pelvis yaw frame against ``gaze`` (yaw offset, pitch), so
+  turning the pelvis toward a look target earns nothing; ``foot_velocity``
+  (N, 2, 3) holds the ankle-roll link-origin velocities and ``arm_offset``
+  the arm joints' offsets from the default pose (rad).
   Gaze is scored at every step (straight ahead while moving); stillness and
   planted feet only once a stopped robot faces its command within
   ``settle_facing_rad``, so turning in place may still step.
@@ -187,7 +192,10 @@ def steering_reward(
     -1, 1
   )
   enabled = (speed >= cfg.near_zero_speed) & (desired >= cfg.near_zero_speed)
-  gaze_cos = (head_forward * target_gaze).sum(-1).clamp(-1, 1)
+  head = torch.cat((rotate_xy(head_forward[:, :2], -yaw), head_forward[:, 2:]), -1)
+  g, pitch = gaze.unbind(-1)
+  target = torch.stack((pitch.cos() * g.cos(), pitch.cos() * g.sin(), pitch.sin()), -1)
+  gaze_cos = (head * target).sum(-1).clamp(-1, 1)
   settled = (desired < cfg.near_zero_speed) & (facing_cos > math.cos(cfg.settle_facing_rad))
   foot_speed = foot_velocity[..., :2].norm(dim=-1).sum(-1)
   over = (joint_pos - soft_hi).clamp_min(0) + (soft_lo - joint_pos).clamp_min(0)
@@ -202,5 +210,6 @@ def steering_reward(
     "gaze": cfg.gaze_weight * torch.exp((gaze_cos - 1) / cfg.gaze_width),
     "still": cfg.still_weight * settled * torch.exp(-((speed / cfg.still_sigma).square())),
     "foot_slip": cfg.foot_slip_weight * settled * foot_speed,
+    "arm_pose": cfg.arm_pose_weight * arm_offset.square().sum(-1),
   }
   return sum(terms.values()), terms

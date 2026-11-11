@@ -272,6 +272,8 @@ class ColaRun:
       "task/facing_error_rad",
       "idle/gaze_error_rad",
       "idle/head_yaw_from_pelvis_rad",
+      "idle/offcenter_look_error_rad",
+      "idle/arm_offset_rad",
       "idle/pelvis_speed_mps",
       "idle/ankle_speed_mps",
       "policy/kl_base_sum",
