@@ -16,7 +16,9 @@
 # straight ahead along the commanded facing. At zero speed the "look" stick
 # (right = look right, up = look up) aims the gaze; when it is centred and
 # "auto_look" is on, the controller samples look targets from the training
-# distribution (GAZE), so a standing robot looks around by itself.
+# distribution (GAZE), so a standing robot looks around by itself. The gaze
+# command slews toward the chosen look target at GAZE["rate"] rad/s, as in
+# training; the exported model points the neck along it.
 
 
 def _command(commands, key, default):
@@ -48,7 +50,8 @@ class Policy:
     self.last_tokens = np.zeros((1, NUM_TOKENS), dtype=np.float32)
     self.last_command = np.zeros((1, 7), dtype=np.float32)
     self.gaze_rng = np.random.default_rng(1)
-    self.gaze = (0.0, 0.0)  # yaw offset from facing, pitch (up)
+    self.gaze = (0.0, 0.0)  # look target: yaw offset from facing, pitch (up)
+    self.slewed = (0.0, 0.0)  # gaze command moving toward the look target
     self.gaze_left = GAZE["min_steps"]
     self.last_gaze_world = (0.0, 0.0)
 
@@ -88,7 +91,14 @@ class Policy:
     if reset or abs(delta) > 1e-6:
       self.anchor, self.facing = yaw, facing
       self.gaze, self.gaze_left = (0.0, 0.0), GAZE["min_steps"]  # a new command looks ahead
-    gaze_yaw, pitch = self.look(commands, speed * min(1.0, SPEED_MAX / max(speed, 1e-12)))
+    goal = self.look(commands, speed * min(1.0, SPEED_MAX / max(speed, 1e-12)))
+    if reset:
+      self.slewed = (0.0, 0.0)
+    step = GAZE["rate"] / self.policy_hz
+    self.slewed = tuple(
+      float(a + np.clip(b - a, -step, step)) for a, b in zip(self.slewed, goal, strict=True)
+    )
+    gaze_yaw, pitch = self.slewed
     angle = self.anchor + self.facing - yaw
     c, s = np.cos(angle), np.sin(angle)
     g = angle + gaze_yaw

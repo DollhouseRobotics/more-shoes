@@ -96,6 +96,7 @@ class SteeringEnv:
     bias = bias if ids is None else bias[ids]
     if not noisy:
       bias = torch.zeros_like(bias)
+    s = M.mask_neck(s, prev_action, self.default_q, self.scale)
     clean = O.actor_observation(s, prev_action, bias, self.default_q)
     return O.add_sensor_noise(clean, self.noise) if noisy else clean
 
@@ -152,8 +153,15 @@ class SteeringEnv:
     s = self.state()
     target_velocity, target_facing, target_gaze = self.commands.world()
     idle = self.commands.idle()
+    # The executed neck follows the gaze command; ``action`` (the decoder's,
+    # including its neck) stays the CoLA's previous action.
+    neck = M.neck_targets(
+      s, self.commands.local(M.yaw_wxyz(s[:, 3:7])), cfg.neck_pan_max, cfg.neck_tilt_max
+    )
+    executed = action.clone()
+    executed[:, M.NECK] = (neck - self.default_q[M.NECK]) / self.scale[M.NECK]
     tree_action = torch.empty_like(action)
-    tree_action[:, self.a2t] = action
+    tree_action[:, self.a2t] = executed
     self.env.step(tree_action)
     s_next = self.state()
     diverged = NanGuard.detect_nans(self.env.sim.data) | ~torch.isfinite(s_next).all(-1)
@@ -174,7 +182,7 @@ class SteeringEnv:
       s_next[:, 7:9],
       target_velocity,
       target_facing,
-      gaze,
+      target_gaze,
       head,
       bodies.lin_vel[:, 1:],
       rate,
@@ -283,6 +291,7 @@ class SteeringEnv:
           self.commands.velocity,
           self.commands.remaining[:, None].float(),
           self.commands.gaze,
+          self.commands.gaze_goal,
           self.commands.gaze_remaining[:, None].float(),
         ),
         -1,

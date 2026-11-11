@@ -1109,7 +1109,9 @@ settings; the rest of the joystick contract above is unchanged.
 | --- | --- |
 | Command | 7-D local command: the 4-D velocity and facing, plus the gaze direction's horizontal (cos, sin) in robot-yaw axes and its pitch (rad, positive up). The gaze is a yaw offset from the commanded facing and a pitch |
 | Command sampling | Stop probability 0.3 (G1 gpc 0.1); a zero-speed command lasts 150–500 control steps, a moving one 100–250. Every new command looks straight ahead. While stopped, a new look target is drawn every 75–200 steps: centred with probability 0.25, else yaw uniform in ±1.0 rad and pitch uniform in [−0.3, 0.2] rad. Moving commands always look straight ahead |
-| Gaze reward | `2 · exp((cos(gaze error) − 1) / 0.25)` between the head link's forward (x) axis and the target direction, both in the pelvis yaw frame (the target is the commanded yaw offset and pitch), at every step. The first run used weight 1, width 0.1 and the world frame |
+| Gaze reward | `exp((cos(gaze error) − 1) / 0.25)` between the head link's forward (x) axis and the world target direction, at every step. The first run used width 0.1 |
+| Neck | The two neck joints follow the gaze command analytically: pan and tilt that point the head's x axis along the commanded direction, solved through the pelvis orientation and the waist yaw, roll and pitch joints (pan clamped to ±1.5 rad, tilt to ±0.6 rad). The executed neck targets replace the decoder's neck outputs in training and in the exported model. The CoLA's observation shows the neck at the pose its own previous neck action commanded, at rest, so the prior and decoder never see neck poses absent from their corpus |
+| Gaze slew | The gaze command moves toward each new look target at 1.5 rad/s instead of jumping, in training and in the controller |
 | Arm posture | −0.05 per rad² of summed squared shoulder, elbow and wrist offsets from the default pose, at every step (added for the second run) |
 | Idle rewards | Once a zero-speed command is faced within 0.35 rad: `exp(−(pelvis speed / 0.1 m/s)^2)` and −1 per m/s of summed planar ankle-roll link speed. Turning in place is not penalized for stepping |
 | Controller | While standing, a look stick aims the gaze; when it is centred and auto look is on (default), the controller draws look targets from the training distribution |
@@ -1129,3 +1131,14 @@ gradient at 1 rad errors, twice the weight, and an arm-posture penalty.
 Evaluations report `idle/offcenter_look_error_rad`: the head-from-pelvis yaw
 error on look targets more than 0.3 rad off centre, the targets the mean gaze
 error hid.
+
+Second revision (same day): both reward-only runs (KL weights 0.1 and 0.03)
+kept the off-centre look error at the prior's 0.63 rad through iteration 400.
+A probe of the frozen decoder over idle standing histories explained it.
+Whatever codes it is given, the decoder's head-pan target stays between
+−0.08 and +0.15 rad. Waist yaw can reach about ±0.75 rad, but the prior
+samples only −0.09 to −0.02 rad while standing. The motion corpus has no neck
+motion, so no fine-tuning of the token policy can turn the head. The neck
+therefore follows the gaze command analytically and is hidden from the CoLA's
+observation (table above). The gaze reward is back in the world frame,
+because the body no longer gains anything by turning toward a target.

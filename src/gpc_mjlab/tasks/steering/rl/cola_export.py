@@ -5,8 +5,10 @@ One exported ``policy`` model is a single 50 Hz step: the clean sensor frame
 action, no calibration bias) and the 7-D local command -> four full-support
 categorical tokens from the command-adapted prior (uniforms supplied by the
 controller) -> 16 FSQ codes -> the frozen decoder over the ten-frame history
--> joint targets. Inputs and outputs extend the Stage 2 prior export with the
-``command`` input.
+-> joint targets. The CoLA sees the neck at the pose its own neck action
+commanded; the executed neck targets point the head along the commanded gaze
+(``mdp.neck_targets``). Inputs and outputs extend the Stage 2 prior export
+with the ``command`` input.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from torch import nn
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl import prior as P
 from gpc_mjlab.rl.cola import COMMAND_DIM, ColaPolicy
+from gpc_mjlab.tasks.steering import mdp as M
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.rl import export as E
@@ -35,24 +38,28 @@ OUTPUTS = X.OUTPUTS
 
 
 class ColaPolicyGraph(nn.Module):
-  def __init__(self, policy: ColaPolicy):
+  def __init__(self, policy: ColaPolicy, cfg: ColaCfg):
     super().__init__()
     self.policy = copy.deepcopy(policy).cpu().eval()
+    self.neck_max = (cfg.neck_pan_max, cfg.neck_tilt_max)
     names = G1.ACTION_JOINT_NAMES
     self.register_buffer("default_q", torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names]))
     self.register_buffer("scale", torch.tensor([G1.ACTION_SCALE[n] for n in names]))
 
   def forward(self, robot_state, past_obs, prev_action, reset, uniform, command):
     keep = 1.0 - reset
-    obs = O.actor_observation(
-      robot_state, prev_action * keep, torch.zeros_like(prev_action), self.default_q
-    )
+    prev = prev_action * keep
+    seen = M.mask_neck(robot_state, prev, self.default_q, self.scale)
+    obs = O.actor_observation(seen, prev, torch.zeros_like(prev_action), self.default_q)
     tokens, _ = self.policy.sample(obs, command, uniform)
     codes = P.tokens_to_codes(tokens)
     past = keep * past_obs + reset * obs.repeat(1, O.HISTORY - 1)
     history = torch.cat((past, obs), -1)
     action = self.policy.decode(tokens, history)
-    return self.default_q + self.scale * action, action, history, codes, tokens.float()
+    target = self.default_q + self.scale * action
+    neck = M.neck_targets(robot_state, command, *self.neck_max)
+    target = torch.cat((target[:, : M.NECK.start], neck), -1)
+    return target, action, history, codes, tokens.float()
 
 
 def initial_state() -> dict:
@@ -278,6 +285,7 @@ def gaze_constants(cfg: ColaCfg) -> dict:
     pitch_max=cfg.gaze_pitch_max,
     center_probability=cfg.gaze_center_probability,
     min_steps=cfg.gaze_min_steps,
+    rate=cfg.gaze_rate,
     max_steps=cfg.gaze_max_steps,
     near_zero_speed=cfg.near_zero_speed,
   )
@@ -326,6 +334,7 @@ def closed_loop_check(
   view = E._Slices(model)
   policy = copy.deepcopy(policy).cpu().eval()
   default_q = X._default_q()
+  scale = torch.tensor([G1.ACTION_SCALE[n] for n in G1.ACTION_JOINT_NAMES])
   ctrl = scope["Policy"]()
   ctrl.initialize(type("Ctx", (), dict(models={"policy": Model()}))())
   init = ctrl.initial_state()
@@ -345,6 +354,7 @@ def closed_loop_check(
     for _ in range(round(seconds * 50)):
       result = ctrl.step(E._Step(data, view, commands, i))
       s = torch.from_numpy(ctrl.robot_state(E._Step(data, view, {}, i).sim_data))
+      s = M.mask_neck(s, prev, default_q, scale)
       obs = O.actor_observation(s, prev, torch.zeros(1, 27), default_q)
       hist = (
         obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)

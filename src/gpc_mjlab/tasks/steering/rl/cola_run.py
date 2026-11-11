@@ -57,7 +57,7 @@ def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sh
   """Export, parity-check and closed-loop-check one saved policy state."""
   cfg = ColaCfg.from_dict(state["cfg"])
   policy = _policy_from_state(state)
-  graph = X.ColaPolicyGraph(policy)
+  graph = X.ColaPolicyGraph(policy, cfg)
   it = state["iteration"]
   out = Path(run_dir) / "exports" / f"iter_{it:07d}"
   info = X.build_bundle(
@@ -153,7 +153,7 @@ class ColaRun:
     }
     built = X.build_bundle(
       self.run_dir / "bundle" / "source",
-      X.ColaPolicyGraph(self.trainer.policy),
+      X.ColaPolicyGraph(self.trainer.policy, self.cfg),
       bundle_id,
       {"iteration": 0, "job": self.job_id},
       meta,

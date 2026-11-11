@@ -40,8 +40,11 @@ class ColaCfg:
   gaze_yaw_max: float = 1.0  # rad from the commanded facing
   gaze_pitch_min: float = -0.3  # rad, positive up
   gaze_pitch_max: float = 0.2
-  gaze_weight: float = 2.0  # first idle-gaze run: 1.0
+  gaze_weight: float = 1.0
   gaze_width: float = 0.25  # exp((cos(gaze error) - 1) / width); first run: 0.1
+  gaze_rate: float = 1.5  # rad/s the gaze command slews toward a new look target
+  neck_pan_max: float = 1.5  # rad; analytic neck targets (joint range 2.62)
+  neck_tilt_max: float = 0.6  # rad (joint range 0.785)
   still_weight: float = 1.0
   still_sigma: float = 0.1  # m/s
   foot_slip_weight: float = -1.0  # per m/s of summed planar ankle speed
