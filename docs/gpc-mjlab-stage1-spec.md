@@ -1203,6 +1203,7 @@ follows Peng et al. 2021.
 | Forces and regularizers | Safe-Fall whole-body, torso and wrist impact terms with their ramp; action rate 0.1; joint limits 10.0. Safe-Fall posture terms off |
 | Evaluation | Safe-Fall push evaluation; adds settled on-back rate, settled pelvis height and peak downward pelvis speed |
 | Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
+| Checkpoint in Git (owner, 2026-11-13) | Run B's checkpoint 1000 is committed with Git LFS at `models/get-down/get_down_b_policy_0001000.pt`. Other run outputs stay out of Git |
 
 Decision (owner, 2026-11-09, after run A learned a deep squat): relaunch
 with the chest-up factor on the pelvis term, the larger reference set,

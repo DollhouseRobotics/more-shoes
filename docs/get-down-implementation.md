@@ -311,3 +311,11 @@ horizon at 50 Hz) to 0.995 so the lying reward counts when the policy
 decides to start; cap the descent with a penalty on downward pelvis speed
 above about 0.65 m/s or a weaker discriminator; and keep the best
 checkpoint by evaluation, stopping after several declining evaluations.
+
+Checkpoint 1000's native checkpoint (`policy_0001000.pt`, sha256
+`98d331c8832cf7c5bfd9a664d87b5ff43587d949f1b158c2e0e4117a52a76b30`, with
+the adapters, frozen prior and tracker) is committed with Git LFS at
+`models/get-down/get_down_b_policy_0001000.pt` (owner request
+2026-11-13; sha256 also in the `.sha256` next to it), loadable with
+`safe_fall_run.policy_from_state`. Run `git lfs pull` after cloning to fetch
+it.
