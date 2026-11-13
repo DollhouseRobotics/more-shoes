@@ -1111,6 +1111,13 @@ The protocol and the first results are recorded in
 [stage2-implementation.md](stage2-implementation.md). These measurements
 are not acceptance gates. Numeric gates remain open.
 
+### Checkpoint in Git
+
+Decision (owner, 2026-11-13): the prior every CoLA task trains on, step 23000
+of the run without bones-advanced (`stage2-w1024-noadv`), is committed with
+Git LFS at `models/stage2/stage2_w1024_noadv_policy_0023000.pt`. Other Stage 2
+run outputs stay out of Git.
+
 ### Remaining Stage 2 decisions
 
 - Actual motion corpus, filtering and dataset coverage for expert

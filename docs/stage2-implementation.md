@@ -512,6 +512,15 @@ iterations, `resume.pt`, the ledger, metrics, export records and the filtered
 log are in the orb under `runs/stage2-w1024-noadv-records/` (sha256 verified,
 146 files); Vast 59505105 was destroyed.
 
+Checkpoint 23000 is committed with Git LFS (owner request 2026-11-13) as
+`models/stage2/stage2_w1024_noadv_policy_0023000.pt` (sha256
+`6619dfc65c73ca7ca007779cb2973e028bbb31e485b74b6f49747dd5618ea811`, next to
+it in `.sha256`), a copy of `policy_0023000.pt`. It holds the prior, the
+frozen tracker and teacher, the observation normalizer and the run config. It
+is the prior under the joystick, crouch, Safe-Fall and get-down CoLAs. Its
+`cfg` has `quality_interval` and `quality_seeds`, which `Stage2Cfg` has had
+since `c9012a8`. Run `git lfs pull` after cloning to fetch it.
+
 Miniverse served these checkpoints through a TensorRT 10.9 plan that
 miscompiled the observation's quaternion rotation (gravity and base velocity
 came out unrotated), so the robot fell immediately there. Miniverse fixed it
