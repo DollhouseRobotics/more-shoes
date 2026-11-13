@@ -1146,6 +1146,7 @@ gpc source defines this task.
 | Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
 | Stay in place (owner, 2026-11-10) | Added to the reward: `-1.0 * yaw_rate^2 - 2.0 * ‖v_xy‖^2`, world yaw rate (rad/s) and pelvis world planar velocity (m/s). The first run's checkpoint turned 25–48° while crouching from standing; evaluation reports heading change and drift from the reset pose |
 | Telemetry (owner, 2026-11-10) | The stay-in-place run trains without Miniverse while Miniverse is failing (`--no-miniverse`): local metrics, native checkpoints and checked exports only, no published checkpoints |
+| Checkpoint in Git (owner, 2026-11-13) | The stay-in-place run's final policy checkpoint (iteration 1700) is committed with Git LFS at `models/crouch/crouch_stay_s2noadv_23000_policy_0001700.pt`; `.gitattributes` tracks `models/**/*.pt` with LFS. Other run outputs stay out of Git |
 
 Engineering choices and runs are recorded in
 [crouch-implementation.md](crouch-implementation.md).

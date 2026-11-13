@@ -263,6 +263,13 @@ against the host (`records.sha256`). They are not in Git. Host 60025523 was
 destroyed after about 4.0 h (about $1.90 including the two failed hosts) and
 its SSH key deleted.
 
+The final checkpoint is committed with Git LFS (owner request 2026-11-13) as
+`models/crouch/crouch_stay_s2noadv_23000_policy_0001700.pt` (sha256
+`aefec522345a97f669b288936adeb5cbe4fe440998c342ed1b60cf1f7ada51fa`, next to
+it in `.sha256`). It is self-contained: adapters, frozen prior and tracker,
+loadable with `crouch_run.policy_from_state`. Run `git lfs pull` after
+cloning to fetch it.
+
 In the walk → crouch → walk → get-down → walk schedule (joystick 0.8 m/s
 forward throughout, cosine blends 3–5 s and 8–10 s, get-down CoLA run B
 checkpoint 1000 hard-switched at 13–19 s; `three_cola_video.py --third
