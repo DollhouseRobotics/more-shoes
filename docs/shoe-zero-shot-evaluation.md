@@ -231,3 +231,19 @@ training made A more brittle on shoes (random_11 0.913).
 - One seed per arm and one window seed.
 - Local copies: `/home/user/workspace/stage1-runs/shoe-ft/<job>/` (logs,
   metrics, ledgers, policy checkpoints, evaluation reports).
+
+### Checkpoints in Git
+
+The runs used the shoe code before it was committed; it was committed
+afterwards as `b0490d4`. Both trackers are committed with Git LFS (owner
+request 2026-11-13), each with its sha256 in a `.sha256` file next to it:
+
+| Checkpoint | Source | sha256 |
+| --- | --- | --- |
+| `models/stage1/stage1-4ds-fast_policy_0183061.pt` | stage1-4ds-fast, iteration 183,061 (Miniverse run `trn_7e8883a99d8b404e9e244e031ac32daf`), the zero-shot baseline and fine-tune start | `1cec30dc7f8a4b112024662d392cff2b788199ca0e2ef8e265f471d5ba9ef556` |
+| `models/stage1/shoeft-b-shoes75_policy_0203061.pt` | Arm B, iteration 203,061 (`shoe_probability` 0.75, `shoe_context` true) | `b4aa671afe6cf99a394216b28a1e4d51675e453a81c4a634520015eceb92c629` |
+
+They are tracker-only policy states (`cfg`, `iteration`, `tracker`,
+`vector_steps`) that load as `Tracker`, as `gpc-evaluate-stage1` does. They
+do not contain the world model, critic, optimizer or replay, so training cannot
+resume from them. Run `git lfs pull` after cloning to fetch them.

@@ -666,6 +666,9 @@ leave training unchanged.
   deviation from resuming with replay, forced by the 6 GB replay); the RNG
   restarts from `seed`. The learning-rate schedule continues from the loaded
   iteration.
+- Checkpoints in Git (owner, 2026-11-13): the 183,061 baseline tracker and the
+  shoe-adapted 203,061 tracker are committed with Git LFS under
+  `models/stage1/`; other run outputs stay out of Git.
 
 ## Training-state preservation
 
