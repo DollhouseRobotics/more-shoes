@@ -470,6 +470,17 @@ final bundle `exports/iter_0002100/`, the filtered log and the render with
 its log are in `runs/rlft-gaze3-kl01-records/`. All 69 files were
 sha256-verified against the host. They are not in Git.
 
+The final checkpoint is committed with Git LFS (owner request 2026-11-13) as
+`models/joystick/joystick_gaze_s2noadv_23000_policy_0002100.pt` (sha256
+`e2702730547b6ba6a9d8defaaf6cd5d0a375abfb6463a7080c95e0e5fa337b17`, next to
+it in `.sha256`). It is a copy of `latest.pt`, trained at `2ecde45` on the
+Stage 2 prior `stage2_w1024_noadv_policy_0023000.pt` (sha256 `6619dfc6…a811`),
+and is self-contained: adapters, frozen prior and tracker, loadable with
+`cola_run._policy_from_state`. Re-exported with the code merged onto upstream's
+shared CoLA trainer, it matches the original export (parity 2.1e-6 on actions,
+identical closed-loop segment velocities and look ranges over 700 steps).
+Run `git lfs pull` after cloning to fetch it.
+
 Hosts: Vast 60160865 ran 03:51–10:28 UTC at $0.48/h, about $3.2. Vast
 60161232 ran 04:00–07:20 UTC at $0.51/h, about $1.7. A third rental,
 60160870, refused SSH and was destroyed within minutes. The total was

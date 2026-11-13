@@ -1180,6 +1180,7 @@ settings; the rest of the joystick contract above is unchanged.
 | Arm posture | −0.05 per rad² of summed squared shoulder, elbow and wrist offsets from the default pose, at every step (added for the second run) |
 | Idle rewards | Once a zero-speed command is faced within 0.35 rad: `exp(−(pelvis speed / 0.1 m/s)^2)` and −1 per m/s of summed planar ankle-roll link speed. Turning in place is not penalized for stepping |
 | Controller | While standing, a look stick aims the gaze; when it is centred and auto look is on (default), the controller draws look targets from the training distribution |
+| Checkpoint in Git (owner, 2026-11-13) | The second gaze run's final policy checkpoint (iteration 2100, on the no-advanced Stage 2 prior step 23000) is committed with Git LFS at `models/joystick/joystick_gaze_s2noadv_23000_policy_0002100.pt`. Other run outputs stay out of Git |
 
 The head-pan action reaches only ±0.5 rad (action scale 0.1, clip 5), so
 larger look angles need waist yaw. The prior and decoder are frozen; whether
