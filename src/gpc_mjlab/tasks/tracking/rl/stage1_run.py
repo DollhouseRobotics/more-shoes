@@ -423,9 +423,12 @@ class Stage1Run:
       print(f"[resume] iteration {t.iteration}, replay {t.replay.count}", flush=True)
       self.resubmit_unexported()
     else:
+      if cfg.init_from:  # fine-tune start; replay refills by collection
+        t.load_init(torch.load(cfg.init_from, map_location=self.device, weights_only=False))
+        print(f"[init] {cfg.init_from} at iteration {t.iteration}", flush=True)
       t0 = time.time()
       t.initial_fill()
-      self.log(t.pop_stats() | {"time/initial_fill_s": time.time() - t0}, 0)
+      self.log(t.pop_stats() | {"time/initial_fill_s": time.time() - t0}, t.iteration)
       self.evaluate()
     stop = min(iterations, cfg.max_iterations)
     stop_request = self.run_dir / "STOP"

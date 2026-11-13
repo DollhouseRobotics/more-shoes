@@ -24,16 +24,17 @@ FIELDS = {
   "next_state": 67,
   "obs": O.OBS_DIM,
   "action": 27,
-  "context": 113,
+  "context": 113,  # physics context; wider with the shoe parameters
 }
 INDEX_FIELDS = ("clip", "frame", "episode", "ep_step")
 FLAG_FIELDS = ("failure", "clip_end", "timeout")
 
 
 class Replay:
-  def __init__(self, capacity: int, num_envs: int, device: str):
+  def __init__(self, capacity: int, num_envs: int, device: str, context_dim: int = 113):
     self.capacity, self.num_envs, self.device = capacity, num_envs, device
-    self.data = {k: torch.zeros(capacity, num_envs, d, device=device) for k, d in FIELDS.items()}
+    dims = FIELDS | {"context": context_dim}
+    self.data = {k: torch.zeros(capacity, num_envs, d, device=device) for k, d in dims.items()}
     for k in INDEX_FIELDS:
       self.data[k] = torch.zeros(capacity, num_envs, dtype=torch.int32, device=device)
     for k in FLAG_FIELDS:

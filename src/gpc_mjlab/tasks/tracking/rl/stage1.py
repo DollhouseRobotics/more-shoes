@@ -43,7 +43,13 @@ from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp import rewards as R
 from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
-from gpc_mjlab.tasks.tracking.mdp.events import CONTEXT_DIM, normalize_context
+from gpc_mjlab.tasks.tracking.mdp.events import (
+  CONTEXT_DIM,
+  SHOE_DIM,
+  lift_reference,
+  normalize_context,
+  shoe_lift,
+)
 from gpc_mjlab.tasks.tracking.mdp.kinematics import Kinematics
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
 from gpc_mjlab.tasks.tracking.rl.real_env import RealEnv, reference_window
@@ -109,6 +115,7 @@ class GraphedUpdate:
 
 
 class Stage1Trainer:
+  ctx_dim = CONTEXT_DIM  # world-model/critic context width (wider with shoe context)
   graphed = False  # CUDA-graph updates (set by __init__; subclasses with own setup stay eager)
   amp_dtype: torch.dtype | None = None
 
@@ -125,6 +132,10 @@ class Stage1Trainer:
     self.sampler = ReturnSampler(self.lib.num_bins, device, alpha=cfg.sampler_alpha)
     steps = round(cfg.episode_seconds * POLICY_HZ)
     self.episode_steps = steps
+    # Shoe adaptation: wider context, shoes on a fraction of training resets
+    # and an always-shod evaluation env next to the bare one.
+    self.ctx_dim = CONTEXT_DIM + (SHOE_DIM if cfg.shoe_context else 0)
+    shoes = dict(shoe_context=cfg.shoe_context)
     # cuda_graphs: encoder features, rewards and reset-time set_const replay
     # from CUDA graphs, bitwise equal to eager.
     self.train_env = RealEnv(
@@ -137,6 +148,8 @@ class Stage1Trainer:
       cfg.gamma,
       steps,
       cuda_graphs=cfg.cuda_graphs,
+      shoe_probability=cfg.shoe_probability,
+      **shoes,
     )
     self.eval_names = evaluation_clips(motions, cfg.eval_envs)
     self.eval_lib = MotionLibrary(motions, device, clip_names=self.eval_names)
@@ -152,12 +165,29 @@ class Stage1Trainer:
       steps,
       reset_perturbation=False,
       cuda_graphs=cfg.cuda_graphs,
+      **shoes,
     )
+    self.eval_envs = {"": self.eval_env}
+    if cfg.shoe_context:
+      self.eval_envs["_shoes"] = RealEnv(
+        len(self.eval_names),
+        device,
+        self.eval_lib,
+        None,
+        self.kin,
+        self.kin_torso,
+        cfg.gamma,
+        steps,
+        reset_perturbation=False,
+        cuda_graphs=cfg.cuda_graphs,
+        shoe_probability=1.0,
+        **shoes,
+      )
     self.tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA).to(device)
     self.world = WorldModel(
-      O.LOCAL_STATE_DIM, NA, CONTEXT_DIM, SI.INCREMENT_DIM, R.FAILURE_FEATURE_DIM
+      O.LOCAL_STATE_DIM, NA, self.ctx_dim, SI.INCREMENT_DIM, R.FAILURE_FEATURE_DIM
     ).to(device)
-    self.critic = Critic(CRITIC_DIM).to(device)
+    self.critic = Critic(CRITIC_DIM - CONTEXT_DIM + self.ctx_dim).to(device)
     # Graphed updates need fused, capturable Adam with the learning rate held
     # in a device tensor that the schedule fills (same Adam arithmetic).
     kw = {"fused": True, "capturable": True} if self.graphed else {}
@@ -167,7 +197,7 @@ class Stage1Trainer:
       self.tracker.parameters(), lr=self._lr_value(cfg.lr), betas=cfg.actor_betas, **kw
     )
     self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=self._lr_value(cfg.lr), **kw)
-    self.replay = Replay(cfg.replay_capacity, cfg.num_envs, device)
+    self.replay = Replay(cfg.replay_capacity, cfg.num_envs, device, self.ctx_dim)
     self.default_q = self.train_env.default_q
     self.action_scale = torch.tensor(
       [G1.ACTION_SCALE[n] for n in G1.ACTION_JOINT_NAMES], device=device
@@ -241,7 +271,7 @@ class Stage1Trainer:
       -1,
     )
 
-  def _imagine_step(self, s, hist, prev, ctx_n, bias, ref_now, fut, remaining, noise):
+  def _imagine_step(self, s, hist, prev, ctx_n, bias, lift, ref_now, fut, remaining, noise):
     """One differentiable imagined policy step (compiled as a unit)."""
     cfg = self.cfg
     enc = O.encoder_features(self.kin_torso, s, ref_now, fut)
@@ -257,7 +287,7 @@ class Stage1Trainer:
     with self._amp():
       inc = self.world.increment(O.local_state(s), action, ctx_n)
     s_next = SI.compose(s, inc.float())
-    ref_next = fut[:, 0]
+    ref_next = lift_reference(fut[:, 0], lift)  # shoe ankle raise; zero when bare
     r = self.reward_terms(s_next, ref_next, action, prev)["total"]
     p_fail = torch.sigmoid(self.world.failure_logit(R.failure_features(s_next, ref_next)))
     obs = O.actor_observation(s_next, action, bias, self.default_q) + noise
@@ -315,6 +345,18 @@ class Stage1Trainer:
           "sim/contacts_per_world": info["contacts_per_world"],
         }
       )
+      if self.ctx_dim > CONTEXT_DIM:
+        shod = (tr["context"][:, CONTEXT_DIM:] != 0).any(-1).float()
+        for tag, m in (("shoes", shod), ("bare", 1 - shod)):
+          n = m.sum().clamp_min(1)
+          self._record(
+            **{
+              f"real_{tag}/fraction": m.mean(),
+              f"real_{tag}/reward": (info["reward"] * m).sum() / n,
+              f"real_{tag}/failure_rate": (tr["failure"].float() * m).sum() / n,
+              f"real_{tag}/err_body_pos_m": (t["err_body_pos_m"] * m).sum() / n,
+            }
+          )
       ep = info["episodes"]
       if ep:
         self._record(**{"episodes/finished": len(ep["length"])})
@@ -352,6 +394,7 @@ class Stage1Trainer:
     self.world.local_norm.fit(O.local_state(s))
     self.world.increment_norm.fit(SI.increment(s, s1), min_std=1e-4)
     ref1 = self.lib.state(w["clip"][:, 0].long(), w["frame"][:, 0].long() + 1)
+    ref1 = lift_reference(ref1, shoe_lift(w["context"][:, 0]))
     self.world.failure_norm.fit(R.failure_features(s1, ref1))
     ctx_n = normalize_context(st["context"])
     prev = hist[:, -1, O.PREV_ACTION]
@@ -360,7 +403,7 @@ class Stage1Trainer:
     self.critic.norm.fit(cf)
     cn = self.critic.norm
     a = O.LOCAL_STATE_DIM
-    cn.mean[a : a + CONTEXT_DIM + NA], cn.std[a : a + CONTEXT_DIM + NA] = 0.0, 1.0
+    cn.mean[a : a + self.ctx_dim + NA], cn.std[a : a + self.ctx_dim + NA] = 0.0, 1.0
     self.normalizers_fitted = True
 
   # --- world model ----------------------------------------------------------
@@ -368,6 +411,7 @@ class Stage1Trainer:
     """Autoregressive prediction over a replay window; returns per-step errors."""
     s = w["state"][:, 0]
     ctx_n = normalize_context(w["context"][:, 0])
+    lift = shoe_lift(w["context"][:, 0])
     std = self.world.increment_norm.std
     state_loss, fail_loss, preds = 0.0, 0.0, []
     for j in range(length):
@@ -377,7 +421,9 @@ class Stage1Trainer:
       target = w["next_state"][:, j]
       err = SI.increment(target, s) / std
       state_loss = state_loss + (err * err).mean(-1)
-      ref = self.lib.state(w["clip"][:, j].long(), w["frame"][:, j].long() + 1)
+      ref = lift_reference(
+        self.lib.state(w["clip"][:, j].long(), w["frame"][:, j].long() + 1), lift
+      )
       logit = self.world.failure_logit(R.failure_features(s, ref))
       fail_loss = fail_loss + F.binary_cross_entropy_with_logits(
         logit, w["failure"][:, j].float(), reduction="none"
@@ -399,7 +445,12 @@ class Stage1Trainer:
     loss.backward()
     gn = torch.nn.utils.clip_grad_norm_(self.world.parameters(), cfg.grad_clip_norm)
     self.opt_world.step()
-    return {
+    split = {}
+    if self.ctx_dim > CONTEXT_DIM:  # model error on shod and bare replay windows
+      shod = (w["context"][:, 0, CONTEXT_DIM:] != 0).any(-1).float()
+      for tag, sm in (("shoes", shod * m), ("bare", (1 - shod) * m)):
+        split[f"model/state_loss_{tag}"] = (state_loss.detach() * sm).sum() / sm.sum().clamp_min(1)
+    return split | {
       "model/loss": loss.detach(),
       "model/state_loss": (state_loss.detach() * m).sum() / n,
       "model/failure_bce": (fail_loss.detach() * m).sum() / n,
@@ -428,7 +479,7 @@ class Stage1Trainer:
     st = self.replay.sample_starts(B, O.HISTORY)
     s, hist = st["state"], st["history"]
     ctx = st["context"]
-    ctx_n, bias = normalize_context(ctx), ctx[:, 5 : 5 + NA]
+    ctx_n, bias, lift = normalize_context(ctx), ctx[:, 5 : 5 + NA], shoe_lift(ctx)
     clip, frame = st["clip"].long(), st["frame"].long()
     length = lib.lengths[clip]
     prev = hist[:, -1, O.PREV_ACTION]
@@ -441,7 +492,7 @@ class Stage1Trainer:
       ref_now, fut = reference_window(lib, clip, frame)
       noise = (2.0 * torch.rand(B, O.OBS_DIM, device=self.device) - 1.0) * self.noise
       feat, codes, bounded, clipped, action, s_next, r, p_fail, hist = step(
-        s, hist, prev, ctx_n, bias, ref_now, fut, self.remaining(lib, clip, frame), noise
+        s, hist, prev, ctx_n, bias, lift, ref_now, fut, self.remaining(lib, clip, frame), noise
       )
       if t == 0:
         codes0, bounded0 = codes, bounded
@@ -543,9 +594,11 @@ class Stage1Trainer:
     return lr
 
   def initial_fill(self) -> None:
+    """Collection-only start; a fine-tune keeps its loaded normalizers."""
     self.train_env.reset()
     self.collect(self.cfg.initial_fill_steps, self.cfg.action_noise_std)
-    self.fit_normalizers()
+    if not self.normalizers_fitted:
+      self.fit_normalizers()
 
   def train_iteration(self) -> None:
     cfg = self.cfg
@@ -675,99 +728,109 @@ class Stage1Trainer:
 
   @torch.no_grad()
   def evaluate(self) -> tuple[dict[str, float], dict[str, str], dict[str, str]]:
-    """Deterministic held-out/training-clip rollouts in the separate eval env.
+    """Deterministic held-out/training-clip rollouts in the separate eval envs.
 
     Starts every eval clip at frame 0 with training physics randomization and
     sensor noise, no reset perturbation and no action noise; runs to failure,
-    clip completion or the 10 s timeout. The global RNG is forked so training
-    randomness is unchanged, and the training-state fingerprint is compared.
+    clip completion or the 10 s timeout. With shoe context a second env runs
+    the same clips with a random shoe on every clip (metrics suffixed
+    ``_shoes``). The global RNG is forked so training randomness is unchanged,
+    and the training-state fingerprint is compared.
     """
-    cfg, env = self.cfg, self.eval_env
     before = self.training_fingerprint()
     devices = [torch.device(self.device)] if self.device.startswith("cuda") else []
+    metrics: dict[str, float] = {}
     with torch.random.fork_rng(devices=devices):
-      torch.manual_seed(cfg.eval_seed)
-      n = env.num_envs
-      clips = torch.arange(n, device=self.device)
-      env.reset(assignment=(clips, torch.zeros_like(clips)))
-      alive = torch.ones(n, dtype=torch.bool, device=self.device)
-      failed = torch.zeros_like(alive)
-      acc: dict[str, torch.Tensor] = {}
-      traj: dict[str, list[torch.Tensor]] = {
-        k: []
-        for k in (
-          "state",
-          "action",
-          "next_state",
-          "context",
-          "clip",
-          "frame",
-          "alive",
-          "reward",
-          "prev_action",
-        )
-      }
-      steps = torch.zeros(n, device=self.device)
-      for _ in range(cfg.eval_steps):
-        prev = env.prev_action.clone()
-        _, features, history = env.policy_inputs()
-        action = self.tracker(features, history).clamp(-cfg.action_clip, cfg.action_clip)
-        out = env.step(action, auto_reset=False)
-        tr, info = out["transition"], out["info"]
-        for k in ("state", "action", "next_state", "context", "clip", "frame"):
-          traj[k].append(tr[k])
-        traj["alive"].append(alive.clone())
-        traj["reward"].append(info["reward"])
-        traj["prev_action"].append(prev)
-        m = alive.float()
-        steps += m
-        vals = {
-          "reward": info["reward"],
-          "saturation": info["saturation"],
-          **{k: v for k, v in info["terms"].items() if k.startswith("err_")},
-        }
-        for k, v in vals.items():
-          acc[k] = acc.get(k, torch.zeros(n, device=self.device)) + v * m
-        failed |= alive & tr["failure"]
-        alive &= ~info["done"]
-        if not alive.any():
-          break
-      traj_t = {k: torch.stack(v) for k, v in traj.items()}
-      # Physical target rates of the deterministic eval actions (jitter.py).
-      live = traj_t["alive"][1:] & traj_t["alive"][:-1]
-      live[: J.SETTLE_STEPS] = False
-      rates = J.target_rate_sums(traj_t["action"] * self.action_scale, live, POLICY_HZ)
-      available = torch.minimum(
-        self.eval_lib.lengths - 1, torch.full_like(self.eval_lib.lengths, cfg.eval_steps)
-      ).float()
-      metrics: dict[str, float] = {}
-      for split in ("val", "train"):
-        sel = torch.tensor([sp == split for sp in self.eval_split], device=self.device)
-        if not sel.any():
-          continue
-        st = steps[sel].clamp_min(1)
-        metrics[f"eval_{split}/success_rate"] = float((~failed[sel]).float().mean())
-        metrics[f"eval_{split}/failure_rate"] = float(failed[sel].float().mean())
-        metrics[f"eval_{split}/episode_length_s"] = float(steps[sel].mean() / POLICY_HZ)
-        metrics[f"eval_{split}/normalized_return"] = float(
-          (acc["reward"][sel] / (R.MAX_REWARD * available[sel])).mean()
-        )
-        metrics[f"eval_{split}/survived_fraction"] = float((steps[sel] / available[sel]).mean())
-        for k, v in acc.items():
-          metrics[f"eval_{split}/{k}"] = float((v[sel] / st).mean())
-        metrics |= J.target_rate_metrics(
-          {k: v[sel] for k, v in rates.items()}, G1.ACTION_JOINT_NAMES, f"eval_{split}/"
-        )
-      # Eval rollouts never enter replay; without a validation split the
-      # model error is measured on all of them.
-      val = torch.tensor([sp == "val" for sp in self.eval_split], device=self.device)
-      metrics |= self.heldout_model_errors(traj_t, val if bool(val.any()) else ~val)
+      for tag, env in self.eval_envs.items():
+        torch.manual_seed(self.cfg.eval_seed)
+        metrics |= self._eval_rollout(env, tag)
     after = self.training_fingerprint()
     metrics["eval/training_state_preserved"] = float(before == after)
     return metrics, before, after
 
+  def _eval_rollout(self, env: RealEnv, tag: str) -> dict[str, float]:
+    cfg = self.cfg
+    n = env.num_envs
+    clips = torch.arange(n, device=self.device)
+    env.reset(assignment=(clips, torch.zeros_like(clips)))
+    alive = torch.ones(n, dtype=torch.bool, device=self.device)
+    failed = torch.zeros_like(alive)
+    acc: dict[str, torch.Tensor] = {}
+    traj: dict[str, list[torch.Tensor]] = {
+      k: []
+      for k in (
+        "state",
+        "action",
+        "next_state",
+        "context",
+        "clip",
+        "frame",
+        "alive",
+        "reward",
+        "prev_action",
+      )
+    }
+    steps = torch.zeros(n, device=self.device)
+    for _ in range(cfg.eval_steps):
+      prev = env.prev_action.clone()
+      _, features, history = env.policy_inputs()
+      action = self.tracker(features, history).clamp(-cfg.action_clip, cfg.action_clip)
+      out = env.step(action, auto_reset=False)
+      tr, info = out["transition"], out["info"]
+      for k in ("state", "action", "next_state", "context", "clip", "frame"):
+        traj[k].append(tr[k])
+      traj["alive"].append(alive.clone())
+      traj["reward"].append(info["reward"])
+      traj["prev_action"].append(prev)
+      m = alive.float()
+      steps += m
+      vals = {
+        "reward": info["reward"],
+        "saturation": info["saturation"],
+        **{k: v for k, v in info["terms"].items() if k.startswith("err_")},
+      }
+      for k, v in vals.items():
+        acc[k] = acc.get(k, torch.zeros(n, device=self.device)) + v * m
+      failed |= alive & tr["failure"]
+      alive &= ~info["done"]
+      if not alive.any():
+        break
+    traj_t = {k: torch.stack(v) for k, v in traj.items()}
+    # Physical target rates of the deterministic eval actions (jitter.py).
+    live = traj_t["alive"][1:] & traj_t["alive"][:-1]
+    live[: J.SETTLE_STEPS] = False
+    rates = J.target_rate_sums(traj_t["action"] * self.action_scale, live, POLICY_HZ)
+    available = torch.minimum(
+      self.eval_lib.lengths - 1, torch.full_like(self.eval_lib.lengths, cfg.eval_steps)
+    ).float()
+    metrics: dict[str, float] = {}
+    for split in ("val", "train"):
+      sel = torch.tensor([sp == split for sp in self.eval_split], device=self.device)
+      if not sel.any():
+        continue
+      st = steps[sel].clamp_min(1)
+      metrics[f"eval_{split}{tag}/success_rate"] = float((~failed[sel]).float().mean())
+      metrics[f"eval_{split}{tag}/failure_rate"] = float(failed[sel].float().mean())
+      metrics[f"eval_{split}{tag}/episode_length_s"] = float(steps[sel].mean() / POLICY_HZ)
+      metrics[f"eval_{split}{tag}/normalized_return"] = float(
+        (acc["reward"][sel] / (R.MAX_REWARD * available[sel])).mean()
+      )
+      metrics[f"eval_{split}{tag}/survived_fraction"] = float((steps[sel] / available[sel]).mean())
+      for k, v in acc.items():
+        metrics[f"eval_{split}{tag}/{k}"] = float((v[sel] / st).mean())
+      metrics |= J.target_rate_metrics(
+        {k: v[sel] for k, v in rates.items()}, G1.ACTION_JOINT_NAMES, f"eval_{split}{tag}/"
+      )
+    # Eval rollouts never enter replay; without a validation split the
+    # model error is measured on all of them.
+    val = torch.tensor([sp == "val" for sp in self.eval_split], device=self.device)
+    metrics |= self.heldout_model_errors(traj_t, val if bool(val.any()) else ~val, tag)
+    return metrics
+
   @torch.no_grad()
-  def heldout_model_errors(self, traj: dict, envs: torch.Tensor, max_windows: int = 4096):
+  def heldout_model_errors(
+    self, traj: dict, envs: torch.Tensor, tag: str = "", max_windows: int = 4096
+  ):
     """World-model error on held-out real eval transitions (never in replay)."""
     out: dict[str, float] = {}
     T = traj["state"].shape[0]
@@ -790,28 +853,30 @@ class Stage1Trainer:
         s = SI.compose(s, self.world.increment(O.local_state(s), a, ctx_n))
       true = traj["next_state"][t0 + k - 1, e]
       clip, frame = traj["clip"][t0 + k - 1, e].long(), traj["frame"][t0 + k - 1, e].long()
-      ref = self.eval_lib.state(clip, frame + 1)
+      ref = lift_reference(
+        self.eval_lib.state(clip, frame + 1), shoe_lift(traj["context"][t0 + k - 1, e])
+      )
       a, prev = traj["action"][t0 + k - 1, e], traj["prev_action"][t0 + k - 1, e]
       r_pred = self.reward_terms(s, ref, a, prev)["total"]
       r_true = traj["reward"][t0 + k - 1, e]
       bp, bt = self.kin(s, velocities=False).pos, self.kin(true, velocities=False).pos
       out |= {
-        f"model_heldout/pelvis_pos_err_m_{k}step": float(
+        f"model_heldout{tag}/pelvis_pos_err_m_{k}step": float(
           (s[:, :3] - true[:, :3]).norm(dim=-1).mean()
         ),
-        f"model_heldout/pelvis_rot_err_rad_{k}step": float(
+        f"model_heldout{tag}/pelvis_rot_err_rad_{k}step": float(
           K.quat_angle_sq(s[:, 3:7], true[:, 3:7]).sqrt().mean()
         ),
-        f"model_heldout/joint_pos_rmse_rad_{k}step": float(
+        f"model_heldout{tag}/joint_pos_rmse_rad_{k}step": float(
           (s[:, 13:40] - true[:, 13:40]).pow(2).mean().sqrt()
         ),
-        f"model_heldout/joint_vel_rmse_{k}step": float(
+        f"model_heldout{tag}/joint_vel_rmse_{k}step": float(
           (s[:, 40:67] - true[:, 40:67]).pow(2).mean().sqrt()
         ),
-        f"model_heldout/body_pos_err_m_{k}step": float((bp - bt).norm(dim=-1).mean()),
-        f"model_heldout/reward_abs_err_{k}step": float((r_pred - r_true).abs().mean()),
-        f"model_heldout/reward_true_{k}step": float(r_true.mean()),
-        f"model_heldout/windows_{k}step": float(len(idx)),
+        f"model_heldout{tag}/body_pos_err_m_{k}step": float((bp - bt).norm(dim=-1).mean()),
+        f"model_heldout{tag}/reward_abs_err_{k}step": float((r_pred - r_true).abs().mean()),
+        f"model_heldout{tag}/reward_true_{k}step": float(r_true.mean()),
+        f"model_heldout{tag}/windows_{k}step": float(len(idx)),
       }
     return out
 
@@ -842,6 +907,40 @@ class Stage1Trainer:
       "normalizers_fitted": self.normalizers_fitted,
     }
 
+  def load_init(self, state: dict) -> None:
+    """Fine-tune start (``cfg.init_from``) from a resumable state without
+    replay: networks, normalizers, optimizer moments, sampler and iteration.
+    Context inputs the source lacks get zero weights, zero normalizer offsets
+    with unit scale and zero Adam moments, so the loaded world model and
+    critic compute what the source computed at any shoe value. The RNG keeps
+    ``cfg.seed`` and replay refills by collection (``initial_fill``)."""
+    self.tracker.load_state_dict(state["tracker"])
+    self.opt_actor.load_state_dict(state["opt_actor"])
+    at = {
+      "world": O.LOCAL_STATE_DIM + NA + CONTEXT_DIM,  # dynamics input: local | action | context
+      "critic": O.LOCAL_STATE_DIM + CONTEXT_DIM,  # critic features: local | context | ...
+    }
+    for name, col in at.items():
+      net, opt = getattr(self, name), getattr(self, f"opt_{name}")
+      own = net.state_dict()
+      src = {
+        k: _widen(v, own[k].shape, col, 1.0 if k.endswith("norm.std") else 0.0)
+        for k, v in state[name].items()
+      }
+      net.load_state_dict(src)
+      opt_state = state[f"opt_{name}"]
+      names = [k for k, _ in net.named_parameters()]
+      for i, s in opt_state["state"].items():
+        for key in ("exp_avg", "exp_avg_sq"):
+          s[key] = _widen(s[key], own[names[i]].shape, col, 0.0)
+      opt.load_state_dict(opt_state)
+    self._device_lr()
+    self.sampler.load_state_dict(state["sampler"])
+    self.iteration, self.vector_steps = state["iteration"], state["vector_steps"]
+    self._log_clock, self._log_iteration = time.perf_counter(), self.iteration
+    self.normalizers_fitted = state["normalizers_fitted"]
+    self.train_env.next_episode_id = state["next_episode_id"]
+
   def load_resumable(self, state: dict) -> None:
     self.tracker.load_state_dict(state["tracker"])
     self.world.load_state_dict(state["world"])
@@ -864,6 +963,16 @@ class Stage1Trainer:
     # with fresh episode ids so no replay window crosses the gap.
     self.train_env.next_episode_id = state["next_episode_id"]
     self.train_env.reset()
+
+
+def _widen(t: torch.Tensor, shape, at: int, fill: float) -> torch.Tensor:
+  """``t`` with ``fill`` columns inserted at last-dim index ``at`` up to ``shape``."""
+  extra = shape[-1] - t.shape[-1] if len(shape) else 0
+  if tuple(t.shape) == tuple(shape):
+    return t
+  assert extra > 0 and tuple(t.shape[:-1]) == tuple(shape[:-1]), (t.shape, shape)
+  pad = torch.full((*t.shape[:-1], extra), fill, dtype=t.dtype, device=t.device)
+  return torch.cat((t[..., :at], pad, t[..., at:]), -1)
 
 
 def _grad_norm(params) -> float:

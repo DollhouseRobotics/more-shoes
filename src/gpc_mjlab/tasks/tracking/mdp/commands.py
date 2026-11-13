@@ -112,6 +112,7 @@ class MotionCommand(CommandTerm):
     self.sampler: ReturnSampler | None = None
     self.assignment: tuple[torch.Tensor, torch.Tensor] | None = None
     self.action_to_tree: torch.Tensor | None = None
+    self.start_lift: torch.Tensor | None = None  # per-env shoe ankle raise (events.py)
 
   def attach(
     self, library: MotionLibrary, sampler: ReturnSampler | None, action_to_tree: torch.Tensor
@@ -144,6 +145,8 @@ class MotionCommand(CommandTerm):
     self.clip[env_ids], self.frame[env_ids] = clip, frame
     self.start_bin[env_ids], self.start_frame[env_ids] = bins, frame
     ref = lib.state(clip, frame)
+    if self.start_lift is not None:  # physics events, shoes included, ran before this
+      ref[:, 2] += self.start_lift[env_ids]
     write_start_state(
       self.robot,
       self._env.scene.env_origins,

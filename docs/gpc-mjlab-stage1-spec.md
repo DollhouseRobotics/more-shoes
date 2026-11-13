@@ -636,6 +636,37 @@ Decision (2026-11-05): drop the restitution target and use MuJoCo's default
 critically damped foot contact (0.02 s, 1.0); its 1 m/s drop restitution is
 about 0.12.
 
+### Shoe randomization (experiment, 2026-11-11)
+
+Our adaptation, not part of SuperMimic or Robo-GPC; the zero-shot evaluation
+and the fine-tune results are in `docs/shoe-zero-shot-evaluation.md`. It is
+off by default (`shoe_probability` 0, `shoe_context` false) and the defaults
+leave training unchanged.
+
+- With probability `shoe_probability` per reset both feet wear one parametric
+  shoe pair (`asset_zoo/robots/dollhouse_g1/shoes.py`): sole, drop, toe and
+  heel extension, width and added mass drawn uniformly from `shoes.RANGES`,
+  which are placeholders until real sneakers are measured. The seven foot
+  capsules per foot keep their count and move per world (`geom_pos`,
+  `geom_quat`, `geom_size`, bounds); the foot inertials add a uniform-box shoe.
+  Friction keeps the selected friction draw above and the contact time
+  constant stays 0.02 s; softer contact is evaluated, not trained.
+- `shoe_context` appends the six realized shoe parameters to the world-model
+  and critic context (bare is all zeros), normalized over [0, range maximum].
+  The decoder does not receive it, as for the other context.
+- Rewards, the SuperMimic failure check, the learned failure head and reset
+  starts use the reference with its root raised by the shoe's flat-standing
+  ankle raise, in real collection and imagination alike. The encoder keeps
+  the unchanged reference, as on hardware.
+- Fine-tune start (`init_from`): a resumable state without replay. Tracker,
+  world model, critic, normalizers, Adam moments, sampler and iteration
+  counter are loaded; new context inputs get zero weights, zero Adam moments
+  and identity normalization, so the loaded networks compute exactly what the
+  source computed. Replay refills from the 64-step collection-only start (a
+  deviation from resuming with replay, forced by the 6 GB replay); the RNG
+  restarts from `seed`. The learning-rate schedule continues from the loaded
+  iteration.
+
 ## Training-state preservation
 
 Evaluation, recording and other side rollouts must preserve in-progress

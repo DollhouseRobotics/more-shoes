@@ -54,6 +54,12 @@ class Stage1Cfg:
   seed: int = 1
   eval_seed: int = 12345
   example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse switcher
+  # --- Shoe adaptation (our adaptation; docs/gpc-mjlab-stage1-spec.md) ---
+  shoe_probability: float = 0.0  # training resets wearing random shoes (events.py)
+  shoe_context: bool = False  # append shoe parameters to world-model and critic context
+  # Fine-tune start: a resumable state without replay. Context-input weights it
+  # lacks start at zero, normalizers are kept and replay refills by collection.
+  init_from: str = ""
 
   def steps_for_iteration(self, iteration: int) -> int:
     return int((iteration + 1) / self.utd + 1e-9) - int(iteration / self.utd + 1e-9)

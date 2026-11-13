@@ -12,11 +12,20 @@ With ``--standing`` it instead runs only the native-MuJoCo standing evaluation
 ``policy_*.pt`` or ``resume.pt``; default the run's ``resume.pt``) on the run's
 embodiment and standing poses. It needs no GPU.
 
+With ``--shoes`` it instead runs the zero-shot shoe evaluation
+(``rl/shoe_eval.py``) of ``--checkpoint`` in native MuJoCo on the run's
+embodiment fitted with each pair of ``shoes.evaluation_shoes``: seeded
+10-second tracking windows from ``--motions`` plus the standing check. Each
+shoe's result is saved under ``<report dir>/shoes`` and reused on rerun. It
+needs no GPU; each worker needs about 1.5 GB.
+
 Examples:
   gpc-evaluate-stage1 --motions data/motions --run-dir runs/stage1-val \\
     --report runs/stage1-val/preservation_report.json
   gpc-evaluate-stage1 --motions data/motions --run-dir runs/stage1-val --standing \\
     --checkpoint runs/stage1-val/checkpoints/policy_0002000.pt --report standing.json
+  gpc-evaluate-stage1 --motions data/motions --run-dir runs/stage1-val --shoes \\
+    --checkpoint runs/stage1-val/checkpoints/policy_0002000.pt --report shoes/report.json
 """
 
 from __future__ import annotations
@@ -58,7 +67,14 @@ def main() -> None:
   p.add_argument("--collect-steps", type=int, default=37)
   p.add_argument("--device", default=env_device())
   p.add_argument("--standing", action="store_true", help="only the standing evaluation")
-  p.add_argument("--checkpoint", type=Path, help="tracker file for --standing")
+  p.add_argument("--checkpoint", type=Path, help="tracker file for --standing or --shoes")
+  p.add_argument("--shoes", action="store_true", help="only the zero-shot shoe evaluation")
+  p.add_argument("--clips-per-category", type=int, default=32)
+  p.add_argument("--random-shoes", type=int, default=12)
+  p.add_argument("--held-out-shoes", action="store_true", help="add shoes.held_out_shoes()")
+  p.add_argument("--shoe-names", nargs="*", help="evaluate only these shoes")
+  p.add_argument("--seed", type=int, default=0)
+  p.add_argument("--workers", type=int, default=2)
   args = p.parse_args()
   stored = json.loads((args.run_dir / "config.json").read_text())
   stored["actor_betas"] = tuple(stored["actor_betas"])
@@ -66,6 +82,9 @@ def main() -> None:
   cfg = Stage1Cfg(**stored)
   if args.standing:
     standing(args, cfg)
+    return
+  if args.shoes:
+    shoes(args, cfg)
     return
   t = Stage1Trainer(cfg, args.motions, args.device)
   t.load_resumable(
@@ -125,6 +144,53 @@ def standing(args, cfg: Stage1Cfg) -> None:
       {"iteration": report["iteration"]} | {k: v for r in results for k, v in r["metrics"].items()}
     )
   )
+
+
+def shoes(args, cfg: Stage1Cfg) -> None:
+  import hashlib
+
+  from gpc_mjlab.asset_zoo.robots.dollhouse_g1.shoes import (
+    RANGES,
+    evaluation_shoes,
+    held_out_shoes,
+  )
+  from gpc_mjlab.tasks.tracking.rl import shoe_eval as SE
+
+  path = args.checkpoint or args.run_dir / "resume.pt"
+  state = torch.load(path, map_location="cpu", weights_only=False)
+  robot_xml = args.run_dir / "bundle" / "source" / "embodiment" / "robot.xml"
+  poses = json.loads((args.run_dir / "standing_poses.json").read_text())
+  windows = SE.evaluation_windows(args.motions, args.clips_per_category, 10.0, args.seed)
+  pairs = evaluation_shoes(args.random_shoes, args.seed)
+  if args.held_out_shoes:
+    pairs += held_out_shoes()
+  if args.shoe_names:
+    pairs = [s for s in pairs if s.name in args.shoe_names]
+  out_dir = args.report.parent
+  results = SE.evaluate_shoes(
+    pairs,
+    robot_xml,
+    out_dir,
+    args.motions,
+    windows,
+    state["tracker"],
+    cfg.action_clip,
+    poses,
+    args.workers,
+  )
+  report = dict(
+    iteration=state.get("iteration"),
+    checkpoint=str(path),
+    checkpoint_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+    robot_xml=str(robot_xml),
+    motions_manifest=json.loads((args.motions / "manifest.json").read_text())["revision"],
+    seed=args.seed,
+    windows=windows,
+    random_ranges=RANGES,
+    shoes=results,
+  )
+  args.report.parent.mkdir(parents=True, exist_ok=True)
+  args.report.write_text(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

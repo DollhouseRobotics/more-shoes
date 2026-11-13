@@ -70,7 +70,10 @@ def standing_check(
   noisy: bool,
   seconds: float = 10.0,
   seed: int = 0,
+  start_raise_m: float = 0.0,
 ) -> dict:
+  """``start_raise_m`` lifts the initial robot pose (not the reference), for
+  embodiments whose soles are thicker than the bare foot."""
   import mujoco
 
   spec = mujoco.MjSpec.from_file(str(robot_xml))
@@ -105,6 +108,7 @@ def standing_check(
       future = ref[:, None].expand(1, O.FUTURE, 67)
       mujoco.mj_resetData(model, data)
       data.qpos[0:7], data.qpos[jq] = q[0:7], q[7:34]
+      data.qpos[2] += start_raise_m
       mujoco.mj_forward(model, data)
       feet0 = data.xpos[feet, :2].copy()
       prev, hist, errs, fell = torch.zeros(1, len(names)), None, [], -1
