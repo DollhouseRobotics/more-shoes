@@ -7,10 +7,11 @@ frozen prior's identity), ``miniverse-spool``, ``metrics.jsonl``,
 ``checkpoints.json`` per published step. Re-running with the same directory
 resumes the same Miniverse run; a different prior is refused.
 
-``offline`` (owner decision 2026-11-10, during a Miniverse bundle-upload
-outage) builds the same source bundle and exports, with their parity and
-closed-loop checks, but creates no Miniverse run, uploads no metrics and
-publishes no checkpoints; ``miniverse.json`` then records ``"offline": true``.
+An offline run (owner decision 2026-11-10, while Miniverse was failing) binds
+no Miniverse run: ``offline.json`` replaces ``miniverse.json``, the source
+bundle is built but not uploaded, metrics go only to ``metrics.jsonl`` and
+exports are written and checked but not published. A run directory keeps the
+mode it was created with.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def _policy_from_state(state: dict) -> ColaPolicy:
   prior.load_state_dict(state["prior"])
   tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, 27)
   tracker.load_state_dict(state["tracker"])
-  policy = ColaPolicy(prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha)
+  policy = ColaPolicy(prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha, cfg.command_dim)
   policy.adapters.load_state_dict(state["adapters"])
   return policy.eval()
 
@@ -102,11 +103,63 @@ def export_metrics(record: dict) -> dict:
   for i, seg in enumerate(loop["segments"]):
     out[f"export/closed_loop_seg{i}_forward_mps"] = seg["mean_body_velocity_second_half"][0]
     out[f"export/closed_loop_seg{i}_left_mps"] = seg["mean_body_velocity_second_half"][1]
-    out[f"export/closed_loop_seg{i}_look_yaw_range_rad"] = seg["look_yaw_range_rad"]
+    if "look_yaw_range_rad" in seg:
+      out[f"export/closed_loop_seg{i}_look_yaw_range_rad"] = seg["look_yaw_range_rad"]
   return out
 
 
 class ColaRun:
+  """Joystick steering run. Other CoLA tasks subclass it and replace the
+  trainer, source bundle, export function, naming and printed keys."""
+
+  stage = "rlft-cola"
+  title = "gpc-mjlab joystick CoLA RLFT"
+  run_prefix = "rlft"
+  tags = ("rlft", "cola", "joystick")
+  motions: Path | None = None  # RLFT uses no motion corpus
+  export_fn = staticmethod(export_checkpoint)
+  eval_keys = (
+    "reward/task",
+    "success_rate",
+    "survival_rate",
+    "task/velocity_error_mps",
+    "task/facing_error_rad",
+    "idle/gaze_error_rad",
+    "idle/head_yaw_from_pelvis_rad",
+    "idle/offcenter_look_error_rad",
+    "idle/arm_offset_rad",
+    "idle/pelvis_speed_mps",
+    "idle/ankle_speed_mps",
+    "policy/kl_base_sum",
+    "training_state_preserved",
+  )
+  train_keys = (
+    "reward/task",
+    "task/velocity_error_mps",
+    "task/facing_error_rad",
+    "idle/gaze_error_rad",
+    "episodes/length_s",
+    "policy/kl_base_sum",
+    "actor/updates",
+    "time/iteration_s",
+  )
+
+  def make_trainer(self) -> ColaTrainer:
+    return ColaTrainer(self.cfg, self.prior_path, self.device)
+
+  def source_bundle(self, out: Path, bundle_id: str, provenance: dict, metadata: dict) -> dict:
+    graph = X.ColaPolicyGraph(self.trainer.policy, self.cfg)
+    gaze = X.gaze_constants(self.cfg)
+    return X.build_bundle(
+      out, graph, bundle_id, provenance, metadata, self.cfg.speed_max, gaze=gaze
+    )
+
+  def export_metrics(self, record: dict) -> dict:
+    return export_metrics(record)
+
+  def extra_provenance(self) -> dict:
+    return {}
+
   def __init__(
     self,
     cfg: ColaCfg,
@@ -117,11 +170,13 @@ class ColaRun:
     offline: bool = False,
   ):
     self.cfg, self.run_dir, self.device, self.job_id = cfg, Path(run_dir), device, name
-    self.offline = offline
-    self.prior_path = Path(prior)
-    self.trainer = ColaTrainer(cfg, self.prior_path, device)
+    self.prior_path, self.offline = Path(prior), offline
+    self.binding_path = self.run_dir / ("offline.json" if offline else "miniverse.json")
+    other = self.run_dir / ("miniverse.json" if offline else "offline.json")
+    if other.exists():
+      raise ValueError(f"{self.run_dir} was created {'with' if offline else 'without'} Miniverse")
+    self.trainer = self.make_trainer()
     self.run_dir.mkdir(parents=True, exist_ok=True)
-    self.binding_path = self.run_dir / "miniverse.json"
     self.binding = self._bind_miniverse()
     self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
     self.publisher = (
@@ -137,40 +192,25 @@ class ColaRun:
       binding = json.loads(self.binding_path.read_text())
       if binding["prior"]["sha256"] != info["sha256"]:
         raise ValueError("this run directory was created with a different Stage 2 prior")
-      if binding.get("offline", False) != self.offline:
-        raise ValueError("--offline must match how this run directory was created")
       return binding
-    prov = provenance(self.cfg, None, self.device, [])  # RLFT uses no motion corpus
-    prov |= {"stage": "rlft-cola", "prior": info}
-    bundle_id = f"gpc-mjlab-rlft-{self.job_id}"
+    prov = provenance(self.cfg, self.motions, self.device, [])
+    prov |= {"stage": self.stage, "prior": info} | self.extra_provenance()
+    bundle_id = f"gpc-mjlab-{self.run_prefix}-{self.job_id}"
     meta = {
-      "stage": "gpc-mjlab joystick CoLA RLFT",
+      "stage": self.title,
       "job": self.job_id,
       "prior": info,
       "code": prov["code"],
       "robot": prov["robot"],
       "visibility": "private",
     }
-    built = X.build_bundle(
-      self.run_dir / "bundle" / "source",
-      X.ColaPolicyGraph(self.trainer.policy, self.cfg),
-      bundle_id,
-      {"iteration": 0, "job": self.job_id},
-      meta,
-      self.cfg.speed_max,
-      gaze=X.gaze_constants(self.cfg),
+    built = self.source_bundle(
+      self.run_dir / "bundle" / "source", bundle_id, {"iteration": 0, "job": self.job_id}, meta
     )
     if self.offline:
-      binding = {
-        "offline": True,
-        "run_id": None,
-        "bundle_id": bundle_id,
-        "source_bundle": built,
-        "prior": info,
-        "provenance": prov,
-        "created": time.time(),
-      }
-      self.binding_path.write_text(json.dumps(binding, indent=2))
+      binding = {"run_id": None, "bundle_id": bundle_id, "source_revision": None}
+      binding |= {"source_bundle": built, "prior": info, "provenance": prov}
+      self.binding_path.write_text(json.dumps(binding | {"created": time.time()}, indent=2))
       return binding
     uploaded = upload_bundle(Path(built["archive"]), f"{bundle_id}:{built['archive_sha256']}")
     revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
@@ -180,14 +220,14 @@ class ColaRun:
       client()
       .training(spool_dir=self.run_dir / "miniverse-spool")
       .create(
-        f"gpc-mjlab rlft {self.job_id}",
+        f"gpc-mjlab {self.run_prefix} {self.job_id}",
         bundle_id,
         revision,
         organization_id=ORGANIZATION_ID,
         project="gpc-mjlab",
         config=prov,
-        tags=["rlft", "cola", "joystick", f"prior-{info['iteration']}"],
-        idempotency_key=f"gpc-mjlab:rlft:{self.job_id}",
+        tags=[*self.tags, f"prior-{info['iteration']}"],
+        idempotency_key=f"gpc-mjlab:{self.run_prefix}:{self.job_id}",
       )
     )
     binding = {
@@ -217,12 +257,11 @@ class ColaRun:
     self._save(state, native)
     args = (str(self.run_dir), self.binding["bundle_id"], state, str(native), E.sha256(native))
     if self.exporter is None:
-      record = export_checkpoint(*args)
-      if self.publisher is not None:
-        self.publisher.submit(record)
-      self.log(export_metrics(record), it)
+      record = self.export_fn(*args)
+      self._publish(record)
+      self.log(self.export_metrics(record), it)
     else:
-      self.exports.append((it, self.exporter.submit(export_checkpoint, *args)))
+      self.exports.append((it, self.exporter.submit(self.export_fn, *args)))
 
   def drain_exports(self, wait: bool = False) -> None:
     while self.exports and (wait or self.exports[0][1].done()):
@@ -236,9 +275,12 @@ class ColaRun:
           self.exporter.shutdown(wait=False)
           self.exporter = self._start_exporter()
         continue
-      if self.publisher is not None:
-        self.publisher.submit(record)
-      self.log(export_metrics(record), record["step"])
+      self._publish(record)
+      self.log(self.export_metrics(record), record["step"])
+
+  def _publish(self, record: dict) -> None:
+    if self.publisher is not None:
+      self.publisher.submit(record)
 
   def _start_exporter(self) -> ProcessPoolExecutor:
     return ProcessPoolExecutor(
@@ -264,25 +306,10 @@ class ColaRun:
       f.write(json.dumps(rec | {"preserved": before == after}) + "\n")
     self.log(metrics, t.iteration)
     p = "eval_base" if base else "eval"
-    keys = (
-      "reward/task",
-      "success_rate",
-      "survival_rate",
-      "task/velocity_error_mps",
-      "task/facing_error_rad",
-      "idle/gaze_error_rad",
-      "idle/head_yaw_from_pelvis_rad",
-      "idle/offcenter_look_error_rad",
-      "idle/arm_offset_rad",
-      "idle/pelvis_speed_mps",
-      "idle/ankle_speed_mps",
-      "policy/kl_base_sum",
-      "training_state_preserved",
+    shown = " ".join(
+      f"{k}={metrics[f'{p}/{k}']:.4g}" for k in self.eval_keys if f"{p}/{k}" in metrics
     )
-    print(
-      f"[{p}] it={t.iteration} " + " ".join(f"{k}={metrics[f'{p}/{k}']:.4g}" for k in keys),
-      flush=True,
-    )
+    print(f"[{p}] it={t.iteration} {shown}", flush=True)
 
   def run(self, iterations: int) -> None:
     cfg, t = self.cfg, self.trainer
@@ -302,20 +329,8 @@ class ColaRun:
         it = t.iteration
         stats = t.pop_stats()
         self.log(stats, it)
-        keys = (
-          "reward/task",
-          "task/velocity_error_mps",
-          "task/facing_error_rad",
-          "idle/gaze_error_rad",
-          "episodes/length_s",
-          "policy/kl_base_sum",
-          "actor/updates",
-          "time/iteration_s",
-        )
-        print(
-          f"[train] it={it} " + " ".join(f"{k}={stats[k]:.4g}" for k in keys if k in stats),
-          flush=True,
-        )
+        shown = " ".join(f"{k}={stats[k]:.4g}" for k in self.train_keys if k in stats)
+        print(f"[train] it={it} {shown}", flush=True)
         if it % cfg.eval_interval == 0 or it == stop:
           self.evaluate()
         if it % cfg.checkpoint_interval == 0 or it == stop:

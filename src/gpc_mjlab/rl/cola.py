@@ -1,13 +1,14 @@
-"""CoLA: command-conditioned DoRA adapters on the frozen Stage 2 code prior.
+"""CoLA: task-conditioned DoRA adapters on the frozen Stage 2 code prior.
 
-Joystick RLFT follows the G1 gpc steering implementation (spec "Joystick
-RLFT"): every layer of the frozen prior's causal transformer gets a DoRA
-residual whose rank-space activations are FiLM-modulated by the local
-command (G1 gpc: 4-D velocity and facing; ours adds the 3-D idle gaze),
+The FiLM task input is the 4-D joystick command for steering, or another
+task's ``task_dim`` observation (Safe-Fall). Joystick RLFT follows the G1 gpc
+steering implementation (spec "Joystick RLFT"): every layer of the frozen
+prior's causal transformer gets a DoRA residual whose rank-space activations
+are FiLM-modulated by the task input,
 ``layer(x) + m * normalize(scale * (FiLM(x A, c)) B)`` (upstream ProtoMotions
-``TransformerLayerWithDoRA``, reimplemented here). ``m`` starts at zero, so
-the adapted policy is exactly the base prior at initialization and the first
-update learns ``m``.
+``TransformerLayerWithDoRA``, reimplemented here). ``m`` starts
+at zero, so the adapted policy is exactly the base prior at initialization
+and the first update learns ``m``.
 
 The prior's observation encoder, token embedding, positions, head and
 observation statistics, and the frozen Stage 1.5 decoder, never change.
@@ -28,9 +29,7 @@ from torch import nn
 from gpc_mjlab.rl import prior as P
 from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker
 
-# Local commanded velocity (x, y), facing (cos, sin), gaze direction (cos, sin)
-# and gaze pitch; see ``SteeringCommands.local``.
-COMMAND_DIM = 7
+COMMAND_DIM = 4  # local commanded velocity (x, y) and commanded facing (cos, sin)
 
 
 class DoRA(nn.Module):
@@ -85,6 +84,7 @@ class ColaPolicy(nn.Module):
     action_clip: float,
     rank: int = 32,
     alpha: float = 64.0,
+    task_dim: int = COMMAND_DIM,
   ):
     super().__init__()
     self.prior = prior.eval().requires_grad_(False)
@@ -92,7 +92,7 @@ class ColaPolicy(nn.Module):
     self.action_clip = action_clip
     d = prior.head.in_features
     self.adapters = nn.ModuleList(
-      DoRA(d, COMMAND_DIM, rank, alpha) for _ in self.prior.transformer.layers
+      DoRA(d, task_dim, rank, alpha) for _ in self.prior.transformer.layers
     )
 
   def train(self, mode: bool = True):

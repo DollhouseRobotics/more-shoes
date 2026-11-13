@@ -38,17 +38,28 @@ class Stage1Cfg:
   action_clip: float = 5.0  # normalized units, collection and imagination alike
   value_horizon_frames: int = 500  # critic clip-remaining feature saturation
   sampler_alpha: float = 0.25
-  eval_interval: int = 250  # iterations
+  eval_interval: int = 500  # iterations (250 before the 2026-11-07 throughput work)
   eval_envs: int = 512  # half held-out validation clips, half training clips
   eval_steps: int = 500
   checkpoint_interval: int = 1000  # policy checkpoints, each published to Miniverse
-  resume_interval: int = 250  # native resumable state (overwritten in place)
+  resume_interval: int = 1000  # native resumable state, overwritten in place (was 250)
   log_interval: int = 10
   flush_seconds: float = 20.0
   compile: bool = True  # torch.compile the imagined step (CPU smoke runs may disable)
+  # Replay each model update and each actor+critic update from one CUDA graph
+  # (needs compile and CUDA; same calculation without per-kernel host launches).
+  cuda_graphs: bool = True
+  bf16: bool = True  # bf16 autocast for the decoder and dynamics MLPs inside training updates
+  export_workers: int = 2  # background checkpoint export/check processes; 0 exports inline
   seed: int = 1
   eval_seed: int = 12345
   example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse switcher
+  # --- Shoe adaptation (our adaptation; docs/gpc-mjlab-stage1-spec.md) ---
+  shoe_probability: float = 0.0  # training resets wearing random shoes (events.py)
+  shoe_context: bool = False  # append shoe parameters to world-model and critic context
+  # Fine-tune start: a resumable state without replay. Context-input weights it
+  # lacks start at zero, normalizers are kept and replay refills by collection.
+  init_from: str = ""
 
   def steps_for_iteration(self, iteration: int) -> int:
     return int((iteration + 1) / self.utd + 1e-9) - int(iteration / self.utd + 1e-9)

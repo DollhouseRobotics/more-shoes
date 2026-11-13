@@ -8,7 +8,9 @@ controller) -> 16 FSQ codes -> the frozen decoder over the ten-frame history
 -> joint targets. The CoLA sees the neck at the pose its own neck action
 commanded; the executed neck targets point the head along the commanded gaze
 (``mdp.neck_targets``). Inputs and outputs extend the Stage 2 prior export
-with the ``command`` input.
+with the ``command`` input. Bundles are built for idle-gaze policies; without a
+gaze config (``cfg`` None, as the crouch graph) the graph leaves the neck to
+the decoder.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from torch import nn
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl import prior as P
-from gpc_mjlab.rl.cola import COMMAND_DIM, ColaPolicy
+from gpc_mjlab.rl.cola import ColaPolicy
 from gpc_mjlab.tasks.steering import mdp as M
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg
 from gpc_mjlab.tasks.tracking.mdp import observations as O
@@ -33,15 +35,16 @@ from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import stage2_export as X
 from gpc_mjlab.tasks.tracking.tracking_env_cfg import DECIMATION
 
-INPUTS = X.INPUTS + (("command", "float32", [1, COMMAND_DIM]),)
+INPUTS = X.INPUTS + (("command", "float32", [1, ColaCfg().command_dim]),)
 OUTPUTS = X.OUTPUTS
 
 
 class ColaPolicyGraph(nn.Module):
-  def __init__(self, policy: ColaPolicy, cfg: ColaCfg):
+  def __init__(self, policy: ColaPolicy, cfg: ColaCfg | None = None):
     super().__init__()
     self.policy = copy.deepcopy(policy).cpu().eval()
-    self.neck_max = (cfg.neck_pan_max, cfg.neck_tilt_max)
+    gaze = cfg is not None and cfg.idle_gaze
+    self.neck_max = (cfg.neck_pan_max, cfg.neck_tilt_max) if gaze else None
     names = G1.ACTION_JOINT_NAMES
     self.register_buffer("default_q", torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names]))
     self.register_buffer("scale", torch.tensor([G1.ACTION_SCALE[n] for n in names]))
@@ -49,7 +52,9 @@ class ColaPolicyGraph(nn.Module):
   def forward(self, robot_state, past_obs, prev_action, reset, uniform, command):
     keep = 1.0 - reset
     prev = prev_action * keep
-    seen = M.mask_neck(robot_state, prev, self.default_q, self.scale)
+    seen = robot_state
+    if self.neck_max is not None:
+      seen = M.mask_neck(robot_state, prev, self.default_q, self.scale)
     obs = O.actor_observation(seen, prev, torch.zeros_like(prev_action), self.default_q)
     tokens, _ = self.policy.sample(obs, command, uniform)
     codes = P.tokens_to_codes(tokens)
@@ -57,8 +62,9 @@ class ColaPolicyGraph(nn.Module):
     history = torch.cat((past, obs), -1)
     action = self.policy.decode(tokens, history)
     target = self.default_q + self.scale * action
-    neck = M.neck_targets(robot_state, command, *self.neck_max)
-    target = torch.cat((target[:, : M.NECK.start], neck), -1)
+    if self.neck_max is not None:
+      neck = M.neck_targets(robot_state, command, *self.neck_max)
+      target = torch.cat((target[:, : M.NECK.start], neck), -1)
     return target, action, history, codes, tokens.float()
 
 

@@ -35,14 +35,16 @@ FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 
 
 def quiet_poses(motions: Path, count: int = 5) -> list[dict]:
-  """Center frames of the quietest upright 1 s windows of ``count`` validation clips."""
+  """Center frames of the quietest upright 1 s windows of ``count`` clips:
+  validation clips when the corpus has a split, otherwise any clip."""
   motions = Path(motions)
   clips = json.loads((motions / "clips.json").read_text())
+  split = "val" if any(c["split"] == "val" for c in clips) else "train"
   qpos = np.load(motions / "qpos.npy", mmap_mode="r")
   qvel = np.load(motions / "qvel.npy", mmap_mode="r")
   cands = []
   for c in clips:
-    if c["split"] != "val" or c["frames"] < POLICY_HZ + 1:
+    if c["split"] != split or c["frames"] < POLICY_HZ + 1:
       continue
     v = np.asarray(qvel[c["offset"] : c["offset"] + c["frames"]])
     speed = np.sqrt((v[:, 6:] ** 2).mean(1) + (v[:, 0:3] ** 2).sum(1))
@@ -68,7 +70,10 @@ def standing_check(
   noisy: bool,
   seconds: float = 10.0,
   seed: int = 0,
+  start_raise_m: float = 0.0,
 ) -> dict:
+  """``start_raise_m`` lifts the initial robot pose (not the reference), for
+  embodiments whose soles are thicker than the bare foot."""
   import mujoco
 
   spec = mujoco.MjSpec.from_file(str(robot_xml))
@@ -103,6 +108,7 @@ def standing_check(
       future = ref[:, None].expand(1, O.FUTURE, 67)
       mujoco.mj_resetData(model, data)
       data.qpos[0:7], data.qpos[jq] = q[0:7], q[7:34]
+      data.qpos[2] += start_raise_m
       mujoco.mj_forward(model, data)
       feet0 = data.xpos[feet, :2].copy()
       prev, hist, errs, fell = torch.zeros(1, len(names)), None, [], -1

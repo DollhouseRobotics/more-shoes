@@ -51,8 +51,8 @@ def main() -> None:
     args.run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(json.dumps(cfg.to_dict(), indent=2))
   run = ColaRun(cfg, args.prior, args.run_dir, args.device, args.run_dir.name, args.offline)
-  keys = ("offline", "run_id", "bundle_id", "source_revision")
-  print(json.dumps({k: run.binding.get(k) for k in keys}), flush=True)
+  keys = ("run_id", "bundle_id", "source_revision")
+  print(json.dumps({"offline": run.offline} | {k: run.binding.get(k) for k in keys}), flush=True)
   run.run(args.iterations)
 
 

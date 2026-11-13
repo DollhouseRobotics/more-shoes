@@ -50,6 +50,9 @@ def forward_axis(q: torch.Tensor) -> torch.Tensor:
 class SteeringEnv:
   def __init__(self, cfg: ColaCfg, num_envs: int, device: str, seed: int):
     self.cfg, self.device, self.num_envs = cfg, device, num_envs
+    # Idle gaze: analytic neck and masked neck observation (subclasses such
+    # as the crouch environment pass other configs and keep the decoder's neck).
+    self.gaze = getattr(cfg, "idle_gaze", False)
     env_cfg = dollhouse_g1_steering_env_cfg(
       num_envs, cfg.episode_steps / POLICY_HZ, cfg.reset_joint_noise
     )
@@ -87,6 +90,11 @@ class SteeringEnv:
     if device.startswith("cuda"):
       capture_set_const(self.env)
 
+  @property
+  def rng(self) -> torch.Generator:
+    """The environment's own random stream, part of the trainer's native state."""
+    return self.commands.gen
+
   # --- state and observations -------------------------------------------
   def state(self) -> torch.Tensor:
     return O.robot_generalized_state(self.robot, self.env.scene.env_origins, self.a2t)
@@ -96,7 +104,8 @@ class SteeringEnv:
     bias = bias if ids is None else bias[ids]
     if not noisy:
       bias = torch.zeros_like(bias)
-    s = M.mask_neck(s, prev_action, self.default_q, self.scale)
+    if self.gaze:
+      s = M.mask_neck(s, prev_action, self.default_q, self.scale)
     clean = O.actor_observation(s, prev_action, bias, self.default_q)
     return O.add_sensor_noise(clean, self.noise) if noisy else clean
 
@@ -122,17 +131,25 @@ class SteeringEnv:
     clean frame and privileged features, all at the current state."""
     s = self.state()
     yaw = M.yaw_wxyz(s[:, 3:7])
-    privileged = torch.cat(
-      (
-        M.rotate_xy(s[:, 7:9], -yaw),
-        s[:, 9:10],
-        s[:, 2:3],
-        self.fallen_steps[:, None] / self.cfg.fallen_grace_steps,
-        self.commands.remaining[:, None] / self.cfg.idle_max_steps,
-        self.commands.gaze_remaining[:, None] / self.cfg.gaze_max_steps,
-      ),
-      -1,
+    base = (
+      M.rotate_xy(s[:, 7:9], -yaw),
+      s[:, 9:10],
+      s[:, 2:3],
+      self.fallen_steps[:, None] / self.cfg.fallen_grace_steps,
     )
+    if self.gaze:
+      privileged = torch.cat(
+        base
+        + (
+          self.commands.remaining[:, None] / self.cfg.idle_max_steps,
+          self.commands.gaze_remaining[:, None] / self.cfg.gaze_max_steps,
+        ),
+        -1,
+      )
+    else:
+      privileged = torch.cat(
+        base + (self.commands.remaining[:, None] / self.cfg.command_max_steps,), -1
+      )
     return dict(
       obs=self.history[:, -1],
       history=self.history.reshape(self.num_envs, -1),
@@ -155,11 +172,13 @@ class SteeringEnv:
     idle = self.commands.idle()
     # The executed neck follows the gaze command; ``action`` (the decoder's,
     # including its neck) stays the CoLA's previous action.
-    neck = M.neck_targets(
-      s, self.commands.local(M.yaw_wxyz(s[:, 3:7])), cfg.neck_pan_max, cfg.neck_tilt_max
-    )
-    executed = action.clone()
-    executed[:, M.NECK] = (neck - self.default_q[M.NECK]) / self.scale[M.NECK]
+    executed = action
+    if self.gaze:
+      neck = M.neck_targets(
+        s, self.commands.local(M.yaw_wxyz(s[:, 3:7])), cfg.neck_pan_max, cfg.neck_tilt_max
+      )
+      executed = action.clone()
+      executed[:, M.NECK] = (neck - self.default_q[M.NECK]) / self.scale[M.NECK]
     tree_action = torch.empty_like(action)
     tree_action[:, self.a2t] = executed
     self.env.step(tree_action)

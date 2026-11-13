@@ -519,6 +519,26 @@ batch scope and the operational definition of UTD 0.4 must be settled before
 implementation. In particular, alternating two and three collection steps is
 an existing-code interpretation, not a confirmed paper-exact requirement.
 
+### Stage 1 throughput decisions (2026-11-07)
+
+Carlos asked to bring the Stage 1 trainer to the speed of the SuperMimic
+derivatives BlinkMimic, InstantTrack and XMimic. These are our engineering
+adaptations, not SuperMimic settings:
+
+- Training updates replay from CUDA graphs. The calculation does not change.
+- The decoder and dynamics MLPs train under bf16 autocast. The encoder, FSQ,
+  critic, failure head, kinematics, rewards and all inference stay FP32.
+- Policy-checkpoint export and its checks run in background processes.
+- Evaluation runs every 500 iterations and the resumable save every 1000.
+
+Every value in the tables above is unchanged. The derivatives' algorithm and
+size changes are not adopted: a 3 x 1024 world model, 5 model batches,
+learning rate 4e-4, a 2048 imagined batch with a 4x policy learning rate,
+Muon, a policy EMA, mirror augmentation, failure-focused and
+evaluation-guided resets, a contact reward, and stale-policy stream overlap.
+They were tuned on 40 LAFAN1 clips. Adopting any of them needs a separate
+decision and a matched comparison on our corpus.
+
 ## Motion and reset-start sampling
 
 Use SuperMimic's return-based reset sampler. This selects reference motions and
@@ -616,6 +636,40 @@ Decision (2026-11-05): drop the restitution target and use MuJoCo's default
 critically damped foot contact (0.02 s, 1.0); its 1 m/s drop restitution is
 about 0.12.
 
+### Shoe randomization (experiment, 2026-11-11)
+
+Our adaptation, not part of SuperMimic or Robo-GPC; the zero-shot evaluation
+and the fine-tune results are in `docs/shoe-zero-shot-evaluation.md`. It is
+off by default (`shoe_probability` 0, `shoe_context` false) and the defaults
+leave training unchanged.
+
+- With probability `shoe_probability` per reset both feet wear one parametric
+  shoe pair (`asset_zoo/robots/dollhouse_g1/shoes.py`): sole, drop, toe and
+  heel extension, width and added mass drawn uniformly from `shoes.RANGES`,
+  which are placeholders until real sneakers are measured. The seven foot
+  capsules per foot keep their count and move per world (`geom_pos`,
+  `geom_quat`, `geom_size`, bounds); the foot inertials add a uniform-box shoe.
+  Friction keeps the selected friction draw above and the contact time
+  constant stays 0.02 s; softer contact is evaluated, not trained.
+- `shoe_context` appends the six realized shoe parameters to the world-model
+  and critic context (bare is all zeros), normalized over [0, range maximum].
+  The decoder does not receive it, as for the other context.
+- Rewards, the SuperMimic failure check, the learned failure head and reset
+  starts use the reference with its root raised by the shoe's flat-standing
+  ankle raise, in real collection and imagination alike. The encoder keeps
+  the unchanged reference, as on hardware.
+- Fine-tune start (`init_from`): a resumable state without replay. Tracker,
+  world model, critic, normalizers, Adam moments, sampler and iteration
+  counter are loaded; new context inputs get zero weights, zero Adam moments
+  and identity normalization, so the loaded networks compute exactly what the
+  source computed. Replay refills from the 64-step collection-only start (a
+  deviation from resuming with replay, forced by the 6 GB replay); the RNG
+  restarts from `seed`. The learning-rate schedule continues from the loaded
+  iteration.
+- Checkpoints in Git (owner, 2026-11-13): the 183,061 baseline tracker and the
+  shoe-adapted 203,061 tracker are committed with Git LFS under
+  `models/stage1/`; other run outputs stay out of Git.
+
 ## Training-state preservation
 
 Evaluation, recording and other side rollouts must preserve in-progress
@@ -673,6 +727,17 @@ a 5% source-group validation split. Since 2026-11-07, `prepare_motions.py`
 sets `VAL_PERCENT = 0`, so newly prepared corpora mark every clip `train`.
 Evaluation clips and Miniverse switcher references then come from the
 training clips.
+
+The code applies that decision from 2026-11-07: `VAL_PERCENT` is 0. Without
+validation clips, evaluation, switcher references and standing poses come from
+the training clips, and the world-model error is measured on all evaluation
+rollouts, which never enter replay.
+
+Recorded change of scope, 2026-11-07: the next Stage 1 run trains on the union
+of four datasets, as Carlos requested: `bones-15h-basic`, `bones-floor`,
+`g1-getups` and `g1-crawl`, at the revisions pinned then (15h basic `fe408321…`,
+floor `7f05f58f…`, before the later corpus cleanup). The advanced set is
+not included. Training uses all 11,324 clips (31.6 h) with no held-out split.
 
 Record source IDs, retargeting, filtering and retained clips in a versioned
 manifest. The dataset revision and filtering thresholds remain to be recorded.
@@ -1164,3 +1229,86 @@ set. The decoder limit measured above stands. Its likely causes are small
 head turns in standing reference motion and the tracking reward's weak head
 signal: there is no joint-position term, and the head is one of 15 bodies in
 the orientation mean. This is a hypothesis; no tracker run has tested it.
+
+## Crouch CoLA on the Stage 2 prior
+
+Decision (owner, 2026-11-09): train a new CoLA adapter on the latest frozen
+Stage 2 prior with a simple reward for holding the pelvis and torso at the
+heights they have when crouching. These are our settings; no paper or G1
+gpc source defines this task.
+
+| Component | Selected contract |
+| --- | --- |
+| Policy | The joystick task's adapters, PPO, KL regularization, sampling, critic and Stage 1 sensing; the FiLM task input is a constant 1 (no user command) |
+| Targets | Pelvis free-joint height 0.52 m and `torso_link` nominal centre-of-mass height 0.71 m: forward kinematics of a balanced crouch with flat feet, knee 1.8 rad, ankle pitch -0.75 rad and the whole-body CoM over mid-foot (standing is 0.75 m and 0.98 m) |
+| Reward | `exp(-0.5 ((z_pelvis - 0.52) / 0.15)^2) + exp(-0.5 ((z_torso - 0.71) / 0.15)^2)` with the joystick regularizers (-0.1 L2 physical joint-target change, -10 soft-limit violation, -0.1 count of non-foot bodies above 1 N); no dt scaling |
+| Episodes | Joystick resets and 20 s timeout; fallen is pelvis below 0.30 m or uprightness below 0.6, terminated after 150 consecutive fallen steps or a joint 1 rad beyond its range |
+| Evaluation | Success after 8 s: alive, not fallen and both heights within 0.05 m of target |
+| Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
+| Stay in place (owner, 2026-11-10) | Added to the reward: `-1.0 * yaw_rate^2 - 2.0 * ‖v_xy‖^2`, world yaw rate (rad/s) and pelvis world planar velocity (m/s). The first run's checkpoint turned 25–48° while crouching from standing; evaluation reports heading change and drift from the reset pose |
+| Telemetry (owner, 2026-11-10) | The stay-in-place run trains without Miniverse while Miniverse is failing (`--no-miniverse`): local metrics, native checkpoints and checked exports only, no published checkpoints |
+| Checkpoint in Git (owner, 2026-11-13) | The stay-in-place run's final policy checkpoint (iteration 1700) is committed with Git LFS at `models/crouch/crouch_stay_s2noadv_23000_policy_0001700.pt`; `.gitattributes` tracks `models/**/*.pt` with LFS. Other run outputs stay out of Git |
+
+Decision (owner, 2026-11-09, after run A learned a deep squat): relaunch
+with the chest-up factor on the pelvis term, the larger reference set,
+gradient penalty 10 and the policy replay buffer (run B).
+
+Engineering choices and runs are recorded in
+[crouch-implementation.md](crouch-implementation.md).
+
+## Safe-Fall CoLA RLFT on the Stage 2 prior
+
+Decision (owner, 2026-11-08): implement the Robo-GPC Safe-Fall task on the
+frozen Stage 2 prior, with the joystick-rollout start states recorded from
+the latest trained joystick CoLA (run `rlft-cola-s2noadv-23000`, checkpoint
+2500, on Stage 2 `stage2-w1024-noadv` checkpoint 23000), trained on a single
+Vast RTX 4090 or 5090, whichever is cheaper with decent network.
+
+| Component | Selected contract | Source |
+| --- | --- | --- |
+| Policy | Frozen Stage 2 prior and decoder; CoLA adapters (joystick RLFT rank, alpha and initialization) FiLM-conditioned on the task input | RG §3.1, A.4; joystick RLFT |
+| Adapter task input | Five newest frames of torso orientation, torso/pelvis/head heights, pelvis linear velocity and torso angular velocity; the prior keeps its proprioceptive input | RG A.4 |
+| Starts | Random archive time with root pose, velocity and joint perturbations; 50% replaced by joystick-rollout states (standing, moving, disturbed); archive supplies starts only | RG A.4 |
+| Corpus | The prior's corpus: bones-15h-basic, bones-floor, g1-getups, g1-crawl at the filtered revisions | RG A.4 ("full motion dataset"), Decision |
+| Reward | Table 4 terms, weights and thresholds; impact weights ramp up from 0.0002, 0.0004, 0.0004 | RG Table 4 |
+| KL | 0.05 times KL(adapted ‖ unconditioned prior) | RG A.4, Eq. 5 |
+| Envs and PPO | 4096 envs; otherwise the joystick RLFT PPO settings | RG A.4; joystick RLFT |
+| Evaluation | Pre-fall state, push 0.6 or 1.0 m/s in four directions or none, then the controller; peak floor contact force against damping mode | RG §4.4 |
+
+The paper gives no reward kernels, lying gate, frames, impact-ramp length,
+episode length, termination, perturbation magnitudes or training budget.
+Our choices are recorded in
+[safe-fall-implementation.md](safe-fall-implementation.md): 5 s bootstrapped
+episodes without fall termination with episode clocks staggered at start
+(owner decision 2026-11-08, after synchronized resets in the first run), the Stage 1 reset perturbations, a
+500-iteration linear impact ramp, clean task observations, and a budget of
+at most 2000 iterations (262 M transitions) with a plateau stop.
+
+## Get-down CoLA RLFT with AMP on the Stage 2 prior
+
+Decision (owner, 2026-11-09): train a new CoLA task on the latest frozen
+Stage 2 prior (`stage2-w1024-noadv` checkpoint 23000) that gets the robot
+onto the floor on its back slowly and naturally from wherever it is, with an
+adversarial motion prior (AMP) reward against a smooth get-down-on-back
+motion from the Dollhouse floor dataset, a pelvis-height reward and the
+Safe-Fall force (impact) rewards; trained on a single Vast RTX 4090 or 5090,
+whichever is cheaper with decent network. These are our settings; AMP
+follows Peng et al. 2021.
+
+| Component | Selected contract |
+| --- | --- |
+| Policy, starts, task input, episodes, KL, PPO | Safe-Fall CoLA (joystick-rollout and archive starts, five-frame task input, staggered bootstrapped episodes, 0.05 KL), with 8 s episodes |
+| AMP reference | Five bones-floor `spread_out_R_001` takes (`A428_M`, `A429`, `A429_M`, `A430`, `A430_M`; standing, squat, roll onto the back, lie still), each cropped 1.5 s before it leaves the back. Run A used `A429` and its mirror only |
+| AMP | Discriminator on consecutive-frame transitions of an 85-scalar frame; LSGAN with gradient penalty 10 (run A: 5); policy samples drawn from a replay buffer of the latest 1,048,576 policy transitions (run A: latest rollout only); style reward `max(0, 1 - 0.25 (D - 1)^2)`, weight 1.0 |
+| Pelvis height | Linear from 0 at 0.78 m to 0.5 at the reference's lying height 0.10 m and below, times the chest's upward component clamped to [0, 1] (run A: no chest factor) |
+| Forces and regularizers | Safe-Fall whole-body, torso and wrist impact terms with their ramp; action rate 0.1; joint limits 10.0. Safe-Fall posture terms off |
+| Evaluation | Safe-Fall push evaluation; adds settled on-back rate, settled pelvis height and peak downward pelvis speed |
+| Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
+| Checkpoint in Git (owner, 2026-11-13) | Run B's checkpoint 1000 is committed with Git LFS at `models/get-down/get_down_b_policy_0001000.pt`. Other run outputs stay out of Git |
+
+Decision (owner, 2026-11-09, after run A learned a deep squat): relaunch
+with the chest-up factor on the pelvis term, the larger reference set,
+gradient penalty 10 and the policy replay buffer (run B).
+
+Engineering choices and runs are recorded in
+[get-down-implementation.md](get-down-implementation.md).

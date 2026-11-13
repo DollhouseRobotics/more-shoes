@@ -29,7 +29,7 @@ import torch
 from torch import nn
 
 from gpc_mjlab.rl import prior as P
-from gpc_mjlab.rl.cola import COMMAND_DIM, ColaPolicy, categorical_statistics
+from gpc_mjlab.rl.cola import ColaPolicy, categorical_statistics
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg
 from gpc_mjlab.tasks.steering.rl.cola_env import PRIVILEGED_DIM, SteeringEnv
@@ -93,6 +93,21 @@ def tf32(enabled: bool):
 
 
 class ColaTrainer:
+  """Joystick steering trainer. Other CoLA tasks subclass it and replace the
+  environment (``make_env``), the task-input and privileged widths and the
+  evaluation; collection, PPO and native state are shared."""
+
+  @property
+  def task_dim(self) -> int:
+    return self.cfg.command_dim
+
+  @property
+  def privileged_dim(self) -> int:
+    return PRIVILEGED_DIM if self.cfg.idle_gaze else PRIVILEGED_DIM - 1
+
+  def make_env(self, num_envs: int, seed: int, evaluation: bool):
+    return SteeringEnv(self.cfg, num_envs, self.device, seed)
+
   def __init__(self, cfg: ColaCfg, prior_path: Path, device: str, evaluate: bool = True):
     cfg.validate()
     self.cfg, self.device = cfg, device
@@ -100,8 +115,10 @@ class ColaTrainer:
     prior, tracker, self.prior_info = load_prior(prior_path)
     if self.prior_info["action_clip"] != cfg.action_clip:
       raise ValueError("Stage 2 and RLFT action clips differ")
-    self.policy = ColaPolicy(prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha).to(device)
-    width, layers = O.OBS_DIM + COMMAND_DIM + PRIVILEGED_DIM, []
+    self.policy = ColaPolicy(
+      prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha, self.task_dim
+    ).to(device)
+    width, layers = O.OBS_DIM + self.task_dim + self.privileged_dim, []
     for _ in range(cfg.critic_layers):
       layers += [nn.Linear(width, cfg.critic_width), nn.ReLU()]
       width = cfg.critic_width
@@ -111,8 +128,8 @@ class ColaTrainer:
       self.policy.adapter_parameters(), lr=cfg.actor_lr, fused=fused
     )
     self.critic_opt = torch.optim.AdamW(self.critic.parameters(), lr=cfg.critic_lr, fused=fused)
-    self.env = SteeringEnv(cfg, cfg.num_envs, device, cfg.seed + 2)
-    self.eval_env = SteeringEnv(cfg, cfg.eval_envs, device, cfg.eval_seed + 1) if evaluate else None
+    self.env = self.make_env(cfg.num_envs, cfg.seed + 2, evaluation=False)
+    self.eval_env = self.make_env(cfg.eval_envs, cfg.eval_seed + 1, True) if evaluate else None
     self.sampler = torch.Generator(device=device).manual_seed(cfg.seed + 3)
     self.shuffle = torch.Generator(device=device).manual_seed(cfg.seed + 4)
     self.iteration = self.actor_steps = self.critic_steps = 0
@@ -143,6 +160,11 @@ class ColaTrainer:
     logp, entropy, kl = categorical_statistics(logits, tokens, ref)
     return pol.decode(tokens, inp["history"]), tokens, logp, entropy, kl
 
+  def step_reward(self, out: dict) -> torch.Tensor:
+    """Task reward of one environment step; tasks with a learned reward
+    term (AMP) add it here."""
+    return out["reward"]
+
   def start(self) -> None:
     self.env.reset()
 
@@ -166,7 +188,8 @@ class ColaTrainer:
         inp, self.sampler, ref_out=self.base_logits[step]
       )
       out = env.step(action)
-      shaped = out["reward"] - cfg.kl_beta * kl
+      reward = self.step_reward(out)
+      shaped = reward - cfg.kl_beta * kl
       nxt = env.inputs()  # terminal inputs before any reset
       next_value = self.critic(self.critic_input(nxt)).squeeze(-1)
       for k, v in dict(
@@ -184,7 +207,7 @@ class ColaTrainer:
         rows.setdefault(k, []).append(v)
       all_tokens.append(tokens)
       diag = {k: v.nanmean() for k, v in out["info"].items()} | {
-        "reward/task": out["reward"].mean(),
+        "reward/task": reward.mean(),
         "reward/shaped": shaped.mean(),
         "policy/entropy_sum": entropy.mean(),
         "policy/kl_base_sum": kl.mean(),
@@ -363,6 +386,17 @@ class ColaTrainer:
       + list(self.policy.tracker.state_dict().values())
     )
 
+  def final_metrics(self, alive: torch.Tensor, info: dict) -> dict[str, float]:
+    """Metrics of the last evaluation step (G1 gpc success thresholds)."""
+    success = (
+      alive
+      & (info["task/fallen"] == 0)
+      & (info["task/speed_error_mps"] < 0.3)
+      & (info["task/velocity_error_mps"] < 0.4)
+      & (info["task/facing_error_rad"] < 0.35)
+    )
+    return {"success_rate": float(success.float().mean())}
+
   @torch.no_grad()
   def evaluate(self, base: bool = False) -> tuple[dict[str, float], dict, dict]:
     """Seeded rollouts in the separate evaluation environment: every episode
@@ -375,7 +409,7 @@ class ColaTrainer:
     weights: dict[str, torch.Tensor] = {}
     with torch.random.fork_rng(devices=devices):
       torch.manual_seed(cfg.eval_seed)
-      env.commands.gen.manual_seed(cfg.eval_seed + 1)
+      env.rng.manual_seed(cfg.eval_seed + 1)
       gen = torch.Generator(device=self.device).manual_seed(cfg.eval_seed + 2)
       env.reset()
       n = env.num_envs
@@ -399,18 +433,11 @@ class ColaTrainer:
           weights[k] = weights.get(k, 0.0) + wk.sum()
         toks.append(tokens[alive])
         alive &= ~out["terminated"]
-      info = out["info"]
-      success = (
-        alive
-        & (info["task/fallen"] == 0)
-        & (info["task/speed_error_mps"] < 0.3)
-        & (info["task/velocity_error_mps"] < 0.4)
-        & (info["task/facing_error_rad"] < 0.35)
-      )
+      final = self.final_metrics(alive, out["info"])
     prefix = "eval_base" if base else "eval"
     metrics = {f"{prefix}/{k}": float(v / weights[k]) for k, v in totals.items()}
+    metrics |= {f"{prefix}/{k}": v for k, v in final.items()}
     metrics |= {
-      f"{prefix}/success_rate": float(success.float().mean()),
       f"{prefix}/survival_rate": float(alive.float().mean()),
       f"{prefix}/survival_s": float(steps.mean() / 50),
     }
@@ -449,7 +476,7 @@ class ColaTrainer:
       "rng": rng,
       "sampler": self.sampler.get_state(),
       "shuffle": self.shuffle.get_state(),
-      "commands_rng": self.env.commands.gen.get_state(),
+      "commands_rng": self.env.rng.get_state(),
       "next_episode_id": self.env.next_episode_id,
     }
 
@@ -467,7 +494,7 @@ class ColaTrainer:
       torch.cuda.set_rng_state(state["rng"]["cuda"].cpu(), self.device)
     self.sampler.set_state(state["sampler"].cpu())
     self.shuffle.set_state(state["shuffle"].cpu())
-    self.env.commands.gen.set_state(state["commands_rng"].cpu())
+    self.env.rng.set_state(state["commands_rng"].cpu())
     # Live simulator episodes are not native state: restart them with fresh ids.
     self.env.next_episode_id = state["next_episode_id"]
     self.env.reset()

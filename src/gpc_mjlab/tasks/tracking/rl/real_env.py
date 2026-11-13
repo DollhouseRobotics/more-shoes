@@ -31,7 +31,10 @@ from gpc_mjlab.tasks.tracking.mdp.commands import (  # noqa: E402
   ReturnSampler,
   max_discounted_return,
 )
-from gpc_mjlab.tasks.tracking.mdp.events import PhysicsRandomization  # noqa: E402
+from gpc_mjlab.tasks.tracking.mdp.events import (  # noqa: E402
+  PhysicsRandomization,
+  lift_reference,
+)
 from gpc_mjlab.tasks.tracking.mdp.kinematics import Kinematics  # noqa: E402
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary  # noqa: E402
 
@@ -104,9 +107,15 @@ def capture_set_const(env: ManagerBasedRlEnv) -> None:
   sim.recompute_constants = recompute
 
 
+_OFFSETS: dict[str, torch.Tensor] = {}
+
+
 def reference_window(lib: MotionLibrary, clip: torch.Tensor, frame: torch.Tensor):
   """Current reference state and its +1..+10 frames (encoder padding past the end)."""
-  offsets = torch.tensor(FUTURE_OFFSETS, device=frame.device)
+  key = str(frame.device)
+  if key not in _OFFSETS:  # built once: no host copy inside captured updates
+    _OFFSETS[key] = torch.tensor(FUTURE_OFFSETS, device=frame.device)
+  offsets = _OFFSETS[key]
   return lib.state(clip, frame), lib.state(clip[..., None], frame[..., None] + offsets)
 
 
@@ -125,6 +134,8 @@ class RealEnv:
     nominal_physics: bool = False,
     cuda_graphs: bool = False,
     compile_rewards: bool = False,
+    shoe_context: bool = False,
+    shoe_probability: float = 0.0,
   ):
     """``cuda_graphs`` replays the pure per-step torch calculations (encoder
     features, forward kinematics and rewards) and the reset-time ``set_const`` from CUDA
@@ -132,9 +143,16 @@ class RealEnv:
     ``compile_rewards`` also fuses the reward calculation with
     ``torch.compile`` (equal to eager up to FP32 rounding). Use it only where
     rewards are diagnostics, as in Stage 2; failures and observations never
-    pass through it."""
+    pass through it.
+
+    ``shoe_probability`` puts random shoes on that fraction of resets; starts,
+    rewards and failures then use the reference raised by the shoe's ankle
+    raise. ``shoe_context`` appends the shoe parameters to ``context``."""
     cfg = dollhouse_g1_tracking_env_cfg(
-      num_envs, play=nominal_physics, reset_perturbation=reset_perturbation
+      num_envs,
+      play=nominal_physics,
+      reset_perturbation=reset_perturbation,
+      shoe_probability=shoe_probability,
     )
     self.env = ManagerBasedRlEnv(cfg, device=device)
     self.njmax = cfg.sim.njmax
@@ -147,6 +165,8 @@ class RealEnv:
     phys = self.env.event_manager.get_term_cfg("physics").func
     assert isinstance(phys, PhysicsRandomization)
     self.phys = phys
+    self.shoe_context = shoe_context
+    self.cmd.start_lift = phys.lift
     self.lib, self.sampler = library, sampler
     self.kin, self.kin_torso = kin, kin_torso
     self.gamma, self.episode_steps = gamma, episode_steps
@@ -182,6 +202,8 @@ class RealEnv:
 
   @property
   def context(self) -> torch.Tensor:
+    if self.shoe_context:
+      return torch.cat((self.phys.context, self.phys.shoe), -1)
     return self.phys.context
 
   def observe(self, state: torch.Tensor, prev_action: torch.Tensor, ids=None) -> torch.Tensor:
@@ -248,7 +270,7 @@ class RealEnv:
       )
       s_next = torch.where(diverged[:, None], s, s_next)
     frame_next = self.cmd.frame
-    ref_next = self.lib.state(clip, frame_next)
+    ref_next = lift_reference(self.lib.state(clip, frame_next), self.phys.lift[:, None])
     terms = self._outcome(s_next, ref_next, action, self.prev_action)
     failure, dz, dg = R.physical_failure(s_next, ref_next)
     failure = failure | diverged

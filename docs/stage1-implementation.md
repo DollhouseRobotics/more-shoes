@@ -186,6 +186,85 @@ limit warnings are expected at these budgets; constraint overflow is logged
 - Learning rate: cosine from 2e-4 to 6e-6 over 250,000 iterations, then
   constant, applied to all three optimizers.
 
+### Throughput (2026-11-07)
+
+These changes follow the systems lessons of BlinkMimic (`d264658`),
+InstantTrack v1.4 (`b9512a9`) and XMimic (`571715f`). They keep every
+specification setting: network widths, batch sizes, model batches, UTD,
+learning rates and losses are unchanged.
+
+- Each model batch and each actor-plus-critic update is captured once as a
+  CUDA graph (`GraphedUpdate`) and replayed, including replay sampling,
+  forward, backward, clipping and the Adam step. Adam is fused and
+  capturable, with the scheduled learning rate held in a device tensor.
+  Three eager warm-up calls run first; they compile the kernels.
+- Replay sampling reads only device-side bounds (`Replay.count_t`). Model
+  windows come from `sample_windows_fixed`: it draws 2B + 64 uniform
+  candidates and keeps the first B that stay inside one segment, using a
+  stable sort. Windows that fail the check get zero loss weight; in practice
+  `model/valid_window_fraction` is 1.
+- The 8-step model rollout is compiled together with the imagined step.
+- The two large MLPs, the decoder and the dynamics model, run under bf16
+  autocast inside the training updates. Everything else stays FP32:
+  - the encoder and FSQ, so training assigns the same codes as the FP32
+    deployment graph;
+  - the critic, whose x100 value scale bf16 would quantize, and the failure
+    head;
+  - kinematics, rewards, state composition, losses and optimizer state;
+  - collection, evaluation, export and deployment.
+
+  `bf16=false` restores FP32.
+- Training and evaluation environments replay their encoder features,
+  rewards and reset-time `set_const` from CUDA graphs, which give bitwise
+  equal results (`RealEnv(cuda_graphs=True)`, introduced for Stage 2).
+- Metrics stay on the device until the log interval; `pop_stats` reads them
+  back in one transfer. Phase timings synchronize only on the first iteration
+  of each log interval. `throughput/iterations_per_s` is measured over the
+  whole interval.
+- Policy-checkpoint export, ONNX parity, the native closed loop and the
+  standing check run in `export_workers` background CPU processes, and
+  training continues meanwhile. Their metrics are logged at the checkpoint's
+  own step when the export finishes; publication is unchanged.
+- An evaluation now costs 10.4 s and the resumable save 8.3 s for its 5.6 GB
+  replay. Evaluation therefore runs every 500 iterations (was 250) and the
+  resumable state is saved every 1000 (was 250).
+- Creating `<run-dir>/STOP` ends a run gracefully. It finishes the current
+  iteration, then runs the final evaluation, policy checkpoint and resumable
+  save, waits for exports and publication, and exits. Remove the file before
+  resuming.
+
+Measured on Vast 59543420 (one RTX 5090, EPYC 7542, 16 vCPU) on the
+four-dataset corpus with `Stage1Cfg` defaults. Each figure is the mean of 20
+iterations after warm-up and graph capture; scratch probes, not committed:
+
+| Phase | Before (a299be8) | After |
+| --- | --- | --- |
+| Iteration | 2.45 s | 0.336 s (7.3x) |
+| Collection, 2.5 vector steps | 0.43 s | 0.11 s |
+| World model, 10 batches | 1.47 s | 0.078 s |
+| Actor and critic | 0.66 s | 0.15 s |
+| Evaluation (512 clips, 500 steps) | 59.3 s | 10.4 s |
+| Initial 64-step fill | 18.8 s | 4.0 s |
+| Peak GPU memory | 20.9 GB | 16.2 GB |
+
+The old code ran at 1.06 s per iteration on the full-run host and 2.05 s on
+the validation host. That variation shows it was bound by host-side launches.
+After the change the updates are compute-bound at the specification widths.
+A collection step costs 43 ms: 9 ms of physics, 17 ms of reset (8.6 ms of
+it MuJoCo Warp `set_const` over all worlds) and the rest bookkeeping.
+
+The remaining speed of BlinkMimic, InstantTrack and XMimic comes from
+algorithm and size changes, which this implementation does not adopt:
+- a 3 x 1024 world model;
+- 5 model batches and learning rate 4e-4;
+- an imagined batch of 2048 with a 4x policy learning rate;
+- Muon, a policy EMA, mirror augmentation, failure-focused and
+  evaluation-guided resets, and a contact reward;
+- collection and model updates overlapped on side streams, with
+  one-iteration-stale policies.
+
+All of these were tuned on 40 LAFAN1 clips (2.45 h), not on this corpus.
+
 ### Evaluation, preservation and resume
 
 - Evaluation uses a separate MJLab environment (training physics
@@ -458,3 +537,60 @@ Pre-launch runtime checks (host CPU, real union corpus, 300 random clips,
 | Gradient | d(foot slip)/d(base vx) = -0.1202 (expected -0.12), all finite |
 | Lifted feet | Raising those frames by 0.1 m gives zero penalty and zero contact |
 | Training smoke | 16 envs, 4 iterations on the union corpus. Miniverse run `trn_f9e6e16792ce48f8a75771425ba5d08a`; checkpoint 4 ready (`tck_c1483b05…`, `brv_fae347da…`), parity 3e-8. `real/reward_foot_slip` -0.011, `real/foot_slip_speed` 0.15 m/s, no non-finite metric, preservation 1 at evaluations 0, 2 and 4 |
+
+## Throughput changes: runtime checks (2026-11-07)
+
+All checks ran on Vast instance 59543420 (one RTX 5090, driver 595.84, EPYC
+7542 with 15.4 CPUs of quota), at commit `871bb9b` on branch
+`stage1-throughput`. The corpus is the four-dataset union with no split,
+prepared qpos sha256 recorded in the run provenance. The probes were
+scratch scripts and are not committed.
+
+| Check | Result |
+| --- | --- |
+| bf16 versus FP32 gradients | 30 FP32 iterations, then the same batches with and without autocast, two seeds. Cosine similarity is at least 0.99994 for the world model, tracker and critic, and 0.996 and 0.99999 for the encoder. Model loss, imagined return and critic loss agree to 4 or 5 digits. An FP32 rerun is bitwise identical. With the encoder under bf16 too, the encoder cosine fell to 0.980 on one seed, which is why the encoder and FSQ stay FP32 |
+| Graphed updates | Capture succeeds at the first iteration for model updates and at the fourth for actor and critic updates. Metrics at iteration 45 match the old code's within run-to-run noise (model loss 5.39 against 5.28, imagined return 75.1 against 75.9). `model/valid_window_fraction` is 1 |
+| Smoke run | `gpc-train-stage1 --motions /root/data/motions --run-dir runs/smoke-speed --iterations 40 --set eval_interval=20 checkpoint_interval=20 resume_interval=20`, then the same command resumed with `--iterations 80` and `--iterations 400`. Miniverse run `trn_88c518a191e0448c8dcc58b73902f8d5`. Iterations take 0.365 s. `eval/training_state_preserved` is 1 at all eight evaluations |
+| Background export | Exports finish 83 to 94 s after each native checkpoint while training continues. Parity is at most 3e-7 on targets, with zero code mismatches. The closed-loop exported action differs from the training code by at most 6e-7 |
+| Resume | Restarting after an interrupt resumes the same Miniverse run (`[resume] iteration 40, replay 164`). Pending publications are retried. A native checkpoint whose export was cut off (iteration 80) is re-exported on the next start. With the inductor cache warm, compilation and capture take about 40 s instead of 11 minutes |
+| Graceful stop | `touch runs/smoke-speed/STOP` at iteration 100 stops the run at 101. It then runs the final evaluation, exports and publishes checkpoint 101, and exits 0 once checkpoints 20, 40, 60, 100 and 101 are ready |
+
+## Four-dataset fast run (2026-11-07 to 2026-11-08)
+
+A full training run on the throughput code, stopped at Carlos's request at
+iteration 183,061. The plateau rule had not fired: it needs two consecutive
+flat hourly checks, and return kept gaining 0.003–0.008 per 20k iterations,
+on both sides of the 0.005 threshold.
+
+| Item | Value |
+| --- | --- |
+| Host | Vast instance 59543420 (South Korea): one RTX 5090, 15.4-CPU quota, $0.589/h. Rented 31.5 h, $18.55 including the copy-off. Destroyed on 2026-11-08 after the copy was verified |
+| Run copy | Outside Git, in the orb workspace at `stage1-runs/stage1-4ds-fast/` (13 GB): all native checkpoints, `resume.pt` (sha256 `c3f196b4…`), bundle, final and step 46000 exports, every export record, ledger, metrics, preservation log, Miniverse spool, gzipped log, GPU log and corpus manifest. All 4,293 files in `host_sha256.txt` match the host |
+| Code | Launched at `871bb9b`. Crashed at iteration 41,000 and resumed on the same code; restarted gracefully onto the fixes below at iterations 54,650, 67,176 and 77,501. Every resume used `resume.pt` and the same Miniverse run |
+| Command | `gpc-train-stage1 --motions /root/data/motions --run-dir runs/stage1-4ds-fast --iterations 320000`, `Stage1Cfg` defaults, seed 1 |
+| Corpus | 15h basic (`fe408321…`), floor (`7f05f58f…`), crawl and getups: 11,324 clips, 31.6 h, no validation split. These are the revisions from before the later corpus cleanup. Manifest and clip list are kept with the run copy |
+| Miniverse | Run [trn_7e8883a99d8b404e9e244e031ac32daf](https://miniverse.bot/training/trn_7e8883a99d8b404e9e244e031ac32daf) (private, organization-owned), marked completed. Source bundle `gpc-mjlab-stage1-stage1-4ds-fast@brv_45d9a277cb0941f0b186e1ec909831e3`, 12 switcher references |
+| Final checkpoint | Step 183061: `tck_0b322fa342a745bda7e8b072b093bf9a`, revision `brv_bfb4e885e88a47908cf667f75f61f790`. ONNX sha256 `830825c6…`, native `1cec30dc…`. Parity at most 6.4e-6, zero code mismatches; closed-loop success 1.0; no standing falls (clean pelvis drift 0.019 m) |
+| Publication | 186 of 187 checkpoints ready. Step 46000 failed in Miniverse preprocessing ("preprocessing runtime failed", cached by bundle digest); its export is kept for a later republish |
+| Throughput | 0.367 s per training iteration. Wall throughput was about 5,900 iterations/h before the export-thread fix and 7,100–7,700 after it |
+
+Train-clip evaluation (normalized return, success rate, held-out 8-step model
+body-position error in mm):
+
+| Iteration | 0 | 10k | 25k | 50k | 75k | 100k | 125k | 150k | 175k | 183,061 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Return | 0.131 | 0.761 | 0.827 | 0.864 | 0.869 | 0.875 | 0.884 | 0.892 | 0.898 | 0.903 |
+| Success | 0.156 | 0.988 | 0.994 | 1.000 | 0.998 | 0.998 | 1.000 | 1.000 | 1.000 | 1.000 |
+| Model error | 88.5 | 5.7 | 4.6 | 3.9 | 3.5 | 3.2 | 3.1 | 2.8 | 2.7 | 2.6 |
+
+The final checkpoint is also the best. Preservation was 1 at every
+evaluation. There were no telemetry flush failures after the first fix.
+
+Defects found during the run, all fixed in the run code:
+
+| Commit | Defect |
+| --- | --- |
+| `f8b1bb1` | Every miniverse-sdk 0.7.1 metric flush left two rerun threads alive. They exhausted the 3840-task limit at iteration 41,000 and the run crashed. A sweep after each flush keeps the count flat (6 threads over 51 flushes, against 108 without it) |
+| `2bf602b` | A checkpoint that Miniverse finished as failed blocked every later publication. Failed entries now move to the back of the queue |
+| `6bc62c7` | Each closed-loop export check left an ONNX Runtime session and its one-thread-per-core pool alive (about 63 threads per export). Sessions now use the worker's 2-thread budget and each export ends with a collection. Exports stayed at 145 threads over three runs, against 208 after one export before |
+| `7bb6ce7` | Miniverse ignores the checkpoint-list cursor and returns the newest 25 with the same `nextCursor`, so looking up an older checkpoint looped forever and stalled publishing. A repeated cursor now ends the lookup |

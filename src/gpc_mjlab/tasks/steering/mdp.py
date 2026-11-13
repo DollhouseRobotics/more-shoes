@@ -120,8 +120,11 @@ class SteeringCommands:
 
   def local(self, yaw: torch.Tensor) -> torch.Tensor:
     """(N, 7) policy command in robot-yaw axes: velocity, facing direction and
-    the gaze direction's horizontal (cos, sin) and pitch."""
+    the gaze direction's horizontal (cos, sin) and pitch; (N, 4) without idle
+    gaze."""
     velocity, facing, _ = self.world()
+    if not self.cfg.idle_gaze:
+      return torch.cat((rotate_xy(velocity, -yaw), rotate_xy(facing, -yaw)), -1)
     rel = self.anchor + self.facing + self.gaze[:, 0] - yaw
     return torch.cat(
       (
@@ -167,6 +170,9 @@ class SteeringCommands:
     walk = torch.randint(
       cfg.command_min_steps, cfg.command_max_steps + 1, (n,), device=yaw.device, generator=self.gen
     )
+    if not cfg.idle_gaze:  # the G1 gpc task: every command lasts 100-250 steps
+      self.remaining[ids] = walk
+      return
     idle = torch.randint(
       cfg.idle_min_steps, cfg.idle_max_steps + 1, (n,), device=yaw.device, generator=self.gen
     )
@@ -180,6 +186,11 @@ class SteeringCommands:
     )
 
   def advance(self, yaw: torch.Tensor) -> None:
+    if not self.cfg.idle_gaze:
+      self.remaining -= 1
+      ids = torch.where(self.remaining <= 0)[0]
+      self.sample(ids, yaw[ids])
+      return
     step = self.cfg.gaze_rate / 50.0
     self.gaze += (self.gaze_goal - self.gaze).clamp(-step, step)
     self.remaining -= 1
@@ -250,6 +261,10 @@ def steering_reward(
     "action_rate": cfg.action_rate_weight * target_rate.norm(dim=-1),
     "joint_limit": cfg.joint_limit_weight * over.sum(-1),
     "contact": cfg.contact_weight * contacts,
+  }
+  if not cfg.idle_gaze:
+    return sum(terms.values()), terms
+  terms |= {
     "gaze": cfg.gaze_weight * torch.exp((gaze_cos - 1) / cfg.gaze_width),
     "still": cfg.still_weight * settled * torch.exp(-((speed / cfg.still_sigma).square())),
     "foot_slip": cfg.foot_slip_weight * settled * foot_speed,

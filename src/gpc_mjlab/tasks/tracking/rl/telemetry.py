@@ -38,8 +38,9 @@ def run_url(run_id: str) -> str:
 
 
 class Telemetry:
+  """``run_id`` None is an offline run: metrics go only to ``metrics.jsonl``."""
+
   def __init__(self, run_dir: Path, run_id: str | None, flush_seconds: float):
-    """``run_id=None`` keeps metrics only in the local ``metrics.jsonl``."""
     self.run_dir = Path(run_dir)
     self.run: TrainingRun | None = (
       None
@@ -69,15 +70,14 @@ class Telemetry:
     with self._pending_lock:
       self.local.write(json.dumps({"step": step, "time": time.time(), "metrics": clean}) + "\n")
       self.local.flush()
-      if self.run is not None:
-        self._pending.append((clean, step))
+      self._pending.append((clean, step))
 
   def flush(self) -> bool:
-    if self.run is None:
-      return True
     with self.lock:
       with self._pending_lock:
         pending, self._pending = self._pending, []
+      if self.run is None:
+        return True
       for clean, step in pending:
         self.run.log(clean, step=step)
       try:
@@ -140,7 +140,7 @@ class CheckpointPublisher:
       self.cv.notify()
 
   def _find(self, checkpoint_id: str) -> dict | None:
-    cursor = None
+    cursor, seen = None, set()
     while True:
       value = self.run.get(cursor=cursor)
       page = value.get("checkpoints") or {}
@@ -148,8 +148,11 @@ class CheckpointPublisher:
         if c.get("id") == checkpoint_id:
           return c
       cursor = page.get("nextCursor")
-      if not cursor:
+      # Miniverse currently ignores the cursor and returns the newest 25 with the
+      # same nextCursor, so an older checkpoint would be searched for forever.
+      if not cursor or cursor in seen:
         return None
+      seen.add(cursor)
 
   def _publish(self, entry: dict) -> None:
     entry["attempts"] += 1

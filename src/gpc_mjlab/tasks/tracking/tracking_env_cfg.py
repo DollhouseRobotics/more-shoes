@@ -37,7 +37,10 @@ NJMAX = 512
 
 
 def make_tracking_env_cfg(
-  num_envs: int = 4096, nominal_physics: bool = False, reset_perturbation: bool = True
+  num_envs: int = 4096,
+  nominal_physics: bool = False,
+  reset_perturbation: bool = True,
+  shoe_probability: float = 0.0,
 ) -> ManagerBasedRlEnvCfg:
   return ManagerBasedRlEnvCfg(
     scene=SceneCfg(terrain=TerrainEntityCfg(terrain_type="plane"), num_envs=num_envs),
@@ -56,7 +59,9 @@ def make_tracking_env_cfg(
     },
     events={
       "physics": EventTermCfg(
-        func=PhysicsRandomization, mode="reset", params={"nominal": nominal_physics}
+        func=PhysicsRandomization,
+        mode="reset",
+        params={"nominal": nominal_physics, "shoe_probability": shoe_probability},
       ),
     },
     rewards={},

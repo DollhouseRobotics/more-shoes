@@ -11,6 +11,14 @@ and uniformly at every episode reset and held fixed within the episode:
   PD gain scale            per actuator  [0.8, 1.2], common to Kp and Kd
   armature scale           per actuator  [1.0, 1.05]
 
+Optional shoes (``shoe_probability`` > 0, our adaptation for shoe-adaptive
+tracking): with that probability per reset both feet wear one parametric shoe
+pair from ``shoes.py``, with sole, drop, toe, heel, width and mass drawn
+uniformly from ``shoes.RANGES``; otherwise the feet stay bare. Friction keeps
+the foot-friction draw above and the contact time constant stays nominal.
+The realized shoe parameters (zeros when bare) are kept in ``shoe``; trainers
+that opt in append them to the context (``SHOE_DIM`` entries).
+
 MuJoCo position actuators compute ``clamp(kp (u - q) - kd qd, +-F)``. Writing
 ``s g kp``, ``s g kd`` and ``+-s F`` yields ``s clamp(g kp (u - q) - g kd qd,
 +-F)``: the randomized-gain PD torque clipped to the nominal effort limit and
@@ -27,6 +35,8 @@ import torch
 from mjlab.managers.event_manager import EventTermCfg, RecomputeLevel
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import shoes as SH
+from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -47,17 +57,86 @@ NOMINAL = dict(
   friction=1.0, added_mass=0.0, com=0.0, bias=0.0, strength=1.0, gain=1.0, armature=1.0
 )
 
+# Optional shoe context appended after the physics context. Bare is all zeros
+# (normalized -1); sampling uses shoes.RANGES, normalization starts at zero.
+SHOE_KEYS = ("sole_m", "drop_m", "toe_m", "heel_m", "width_m", "mass_kg")
+SHOE_DIM = len(SHOE_KEYS)
+SHOE_BOUNDS = {k: (0.0, SH.RANGES[k][1]) for k in SHOE_KEYS}
 
-def _bounds(device) -> tuple[torch.Tensor, torch.Tensor]:
-  lo = torch.tensor([r[0] for v in RANGES.values() for r in v], device=device)
-  hi = torch.tensor([r[1] for v in RANGES.values() for r in v], device=device)
-  return lo, hi
+
+_BOUNDS: dict[tuple[str, int], tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def _bounds(device, dim: int = CONTEXT_DIM) -> tuple[torch.Tensor, torch.Tensor]:
+  """Context ranges, built once per device and width: no host-to-device copy
+  per call, so CUDA-graph-captured training updates can normalize context."""
+  key = (str(device), dim)
+  if key not in _BOUNDS:
+    ranges = [r for v in RANGES.values() for r in v]
+    if dim == CONTEXT_DIM + SHOE_DIM:
+      ranges += [SHOE_BOUNDS[k] for k in SHOE_KEYS]
+    assert len(ranges) == dim, f"unknown context width {dim}"
+    lo = torch.tensor([r[0] for r in ranges], device=device)
+    hi = torch.tensor([r[1] for r in ranges], device=device)
+    _BOUNDS[key] = (lo, hi)
+  return _BOUNDS[key]
 
 
 def normalize_context(context: torch.Tensor) -> torch.Tensor:
-  """Map each context entry to [-1, 1] over its selected range."""
-  lo, hi = _bounds(context.device)
+  """Map each context entry to [-1, 1] over its selected range (the physics
+  context alone, or with the shoe parameters appended)."""
+  lo, hi = _bounds(context.device, context.shape[-1])
   return (2 * context - lo - hi) / (hi - lo)
+
+
+def shoe_lift(context: torch.Tensor) -> torch.Tensor:
+  """Ankle raise (..., 1) of the shoe standing flat (``Shoe.ankle_raise_m``);
+  zero for a bare foot or a context without shoe parameters."""
+  if context.shape[-1] == CONTEXT_DIM:
+    return torch.zeros_like(context[..., :1])
+  s = context[..., CONTEXT_DIM:]
+  sole, drop, toe, heel = s[..., 0:1], s[..., 1:2], s[..., 2:3], s[..., 3:4]
+  front, rear = SH.BARE_X_FRONT + toe, SH.BARE_X_REAR - heel
+  return sole + drop * (front / (front - rear)).clamp(0.0, 1.0)
+
+
+def lift_reference(ref: torch.Tensor, lift: torch.Tensor) -> torch.Tensor:
+  """Reference states (..., 67) with the root raised by ``lift`` (B, 1), for
+  (B, 67) or (B, F, 67) references. Rewards and failures compare a shod robot
+  with it; the tracker's encoder keeps the unchanged reference, as on hardware."""
+  if ref.dim() == lift.dim() + 1:
+    lift = lift[..., None, :]
+  return torch.cat((ref[..., :2], ref[..., 2:3] + lift, ref[..., 3:]), -1)
+
+
+def _matrix_to_quat(R: torch.Tensor) -> torch.Tensor:
+  """Rotation matrices (..., 3, 3) to unit quaternions (w, x, y, z)."""
+  m = R
+  t = torch.stack(
+    (
+      1 + m[..., 0, 0] + m[..., 1, 1] + m[..., 2, 2],
+      1 + m[..., 0, 0] - m[..., 1, 1] - m[..., 2, 2],
+      1 - m[..., 0, 0] + m[..., 1, 1] - m[..., 2, 2],
+      1 - m[..., 0, 0] - m[..., 1, 1] + m[..., 2, 2],
+    ),
+    -1,
+  )
+  r = 2 * torch.sqrt(t.clamp_min(1e-12))  # 4 |q_k| for each candidate k
+  a = m[..., 2, 1] - m[..., 1, 2]
+  b = m[..., 0, 2] - m[..., 2, 0]
+  c = m[..., 1, 0] - m[..., 0, 1]
+  xy, xz, yz = m[..., 0, 1] + m[..., 1, 0], m[..., 0, 2] + m[..., 2, 0], m[..., 1, 2] + m[..., 2, 1]
+  cand = torch.stack(
+    (
+      torch.stack((r[..., 0] / 4, a / r[..., 0], b / r[..., 0], c / r[..., 0]), -1),
+      torch.stack((a / r[..., 1], r[..., 1] / 4, xy / r[..., 1], xz / r[..., 1]), -1),
+      torch.stack((b / r[..., 2], xy / r[..., 2], r[..., 2] / 4, yz / r[..., 2]), -1),
+      torch.stack((c / r[..., 3], xz / r[..., 3], yz / r[..., 3], r[..., 3] / 4), -1),
+    ),
+    -2,
+  )
+  k = t.argmax(-1)[..., None, None].expand(*t.shape[:-1], 1, 4)
+  return K.normalize(cand.gather(-2, k)[..., 0, :])
 
 
 def encoder_bias_from_context(context: torch.Tensor) -> torch.Tensor:
@@ -83,12 +162,26 @@ class PhysicsRandomization:
     "tendon_invweight0",
     "actuator_acc0",
   )
+  # Expanded per world only for instances with shoe_probability > 0.
+  shoe_model_fields = (
+    "geom_pos",
+    "geom_quat",
+    "geom_size",
+    "geom_rbound",
+    "geom_aabb",
+    "body_iquat",
+  )
   recompute = RecomputeLevel.set_const
 
   def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv):
     self.env = env
     self.robot = env.scene["robot"]
     self.nominal = bool(cfg.params.get("nominal", False))
+    self.shoe_probability = float(cfg.params.get("shoe_probability", 0.0))
+    self.shoe = torch.zeros(env.num_envs, SHOE_DIM, device=env.device)
+    self.lift = torch.zeros(env.num_envs, device=env.device)  # ankle raise, metres
+    if self.shoe_probability > 0:  # read by MJLab's event manager after construction
+      self.model_fields = type(self).model_fields + self.shoe_model_fields
     lo, hi = _bounds(env.device)
     self.lo, self.hi = lo, hi
     self.context = torch.zeros(env.num_envs, CONTEXT_DIM, device=env.device)
@@ -122,10 +215,98 @@ class PhysicsRandomization:
         "dof_armature",
       )
     }
+    if self.shoe_probability > 0:
+      self.default |= {f: sim.get_default_field(f) for f in self.shoe_model_fields}
+      self._resolve_shoes()
     self._resolved = True
 
+  def _resolve_shoes(self) -> None:
+    """Bare capsule endpoints (rear, front) in the ankle-roll frames."""
+    d, g, dev = self.default, self.foot_geoms, self.env.device
+    assert len(g) == len(SH.FOOT_CAPSULES)
+    z = torch.tensor([0.0, 0.0, 1.0], device=dev).expand(len(g), 3)
+    half = K.quat_rotate(d["geom_quat"][g], z) * d["geom_size"][g, 1:2]
+    a, b = d["geom_pos"][g] - half, d["geom_pos"][g] + half
+    forward = (b[:, 0] >= a[:, 0])[:, None]
+    self.cap_rear, self.cap_front = torch.where(forward, a, b), torch.where(forward, b, a)
+    self.cap_long = (self.cap_front[:, 0] - self.cap_rear[:, 0] > 0.1).float()  # heel to toe
+    robot = self.robot
+    local = [robot.find_bodies(f"^{f}$")[0][0] for f in SH.FEET]
+    self.feet = robot.indexing.body_ids[torch.tensor(local, device=dev)]
+
+  def _write_shoes(self, env_ids: torch.Tensor, shoe: torch.Tensor) -> None:
+    """Per-world foot capsules and foot inertials for shoes (n, SHOE_DIM): the
+    batched ``shoes.apply_shoe`` without its friction and solref. Bare envs
+    get the exact default values."""
+    m, d, g, f = self.env.sim.model, self.default, self.foot_geoms, self.feet
+    sole, drop, toe, heel, width, mass = shoe.double().unbind(-1)
+    sole, drop, toe, heel, width, mass = (v[:, None] for v in (sole, drop, toe, heel, width, mass))
+    front_x, rear_x = SH.BARE_X_FRONT + toe, SH.BARE_X_REAR - heel
+
+    def moved(p: torch.Tensor, dx: torch.Tensor) -> torch.Tensor:
+      p = p.double()
+      x = p[None, :, 0] + dx
+      y = p[None, :, 1] * (1.0 + 0.5 * width / SH.BARE_HALF_WIDTH)
+      stack = sole + drop * ((front_x - x) / (front_x - rear_x)).clamp(0.0, 1.0)
+      return torch.stack((x, y, p[None, :, 2] - stack), -1)
+
+    long = self.cap_long[None].double()
+    a = moved(self.cap_rear, toe * (1 - long) - heel * long)
+    b = moved(self.cap_front, toe.expand(-1, len(g)))
+    axis = b - a
+    half = 0.5 * axis.norm(dim=-1)
+    v = axis / (2 * half[..., None])
+    quat = K.normalize(torch.stack((1 + v[..., 2], -v[..., 1], v[..., 0], 0 * v[..., 0]), -1))
+    radius = d["geom_size"][g, 0].double()[None]
+    bare = (shoe == 0).all(-1)[:, None, None]  # (n, 1, 1)
+
+    def put(field, new, default, *index):
+      e = env_ids[:, None]
+      value = torch.where(bare if new.dim() == 3 else bare[..., 0], default[None].double(), new)
+      getattr(m, field)[(e, *index)] = value.to(getattr(m, field).dtype)
+
+    gi = g[None]
+    put("geom_pos", 0.5 * (a + b), d["geom_pos"][g], gi)
+    put("geom_quat", quat, d["geom_quat"][g], gi)
+    put("geom_size", half, d["geom_size"][g, 1], gi, 1)
+    put("geom_rbound", radius + half, d["geom_rbound"][g], gi)
+    aabb = torch.stack((radius.expand_as(half), radius.expand_as(half), radius + half), -1)
+    put("geom_aabb", aabb, d["geom_aabb"].reshape(-1, 2, 3)[g, 1], gi, 1)  # local half sizes
+    # Foot inertials: the link plus a uniform box shoe (sole and a 6 cm upper).
+    m0, p0 = d["body_mass"][f].double(), d["body_ipos"][f].double()  # (2,), (2, 3)
+    R0 = K.quat_to_matrix(d["body_iquat"][f].double())
+    I0 = R0 @ torch.diag_embed(d["body_inertia"][f].double()) @ R0.transpose(-1, -2)
+    r = 0.01
+    x0, x1 = rear_x - r, front_x + r
+    width_y = 2 * (SH.BARE_HALF_WIDTH + r) + width
+    z0, z1 = SH.BARE_SOLE_Z - (sole + 0.5 * drop), SH.BARE_SOLE_Z + SH.UPPER_HEIGHT
+    p = torch.cat(((x0 + x1) / 2, 0 * x0, (z0 + z1) / 2), -1)[:, None]  # (n, 1, 3)
+    sa, sb, sc = (x1 - x0) ** 2, width_y**2, (z1 - z0) ** 2
+    I1 = torch.diag_embed(mass / 12.0 * torch.cat((sb + sc, sa + sc, sa + sb), -1))[:, None]
+    total = m0[None] + mass  # (n, 2)
+    com = (m0[None, :, None] * p0[None] + mass[..., None] * p) / total[..., None]
+    eye = torch.eye(3, dtype=torch.float64, device=shoe.device)
+
+    def shifted(inertia, mi, dv):  # parallel-axis theorem
+      outer = dv[..., :, None] * dv[..., None, :]
+      return inertia + mi[..., None, None] * ((dv * dv).sum(-1)[..., None, None] * eye - outer)
+
+    inertia = shifted(I0[None], m0[None], p0[None] - com) + shifted(I1, mass.expand(-1, 2), p - com)
+    diag, axes = torch.linalg.eigh(inertia)
+    flip = torch.where(torch.linalg.det(axes) < 0, -1.0, 1.0).to(axes)
+    axes = torch.cat((axes[..., :1] * flip[..., None, None], axes[..., 1:]), -1)
+    fi = f[None]
+    put("body_mass", total, m0, fi)
+    put("body_ipos", com, p0, fi)
+    put("body_inertia", diag, d["body_inertia"][f], fi)
+    put("body_iquat", _matrix_to_quat(axes), d["body_iquat"][f], fi)
+
   def __call__(
-    self, env: ManagerBasedRlEnv, env_ids: torch.Tensor | None, nominal: bool = False
+    self,
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor | None,
+    nominal: bool = False,
+    shoe_probability: float = 0.0,
   ) -> None:
     if not self._resolved:
       self._resolve()
@@ -159,3 +340,12 @@ class PhysicsRandomization:
     bias_tree = torch.zeros(n, NJ, device=env.device)
     bias_tree[:, self.action_to_tree] = ctx[:, 5 : 5 + NJ]
     self.robot.data.encoder_bias[env_ids] = bias_tree
+    if self.shoe_probability > 0:
+      shod = torch.rand(n, 1, device=env.device) < self.shoe_probability
+      lo, hi = (
+        torch.tensor([SH.RANGES[k][i] for k in SHOE_KEYS], device=env.device) for i in (0, 1)
+      )
+      shoe = (lo + torch.rand(n, SHOE_DIM, device=env.device) * (hi - lo)) * shod
+      self.shoe[env_ids] = shoe
+      self.lift[env_ids] = shoe_lift(torch.cat((ctx, shoe), -1))[:, 0]
+      self._write_shoes(env_ids, shoe)

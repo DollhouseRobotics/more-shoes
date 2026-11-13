@@ -10,15 +10,21 @@ from gpc_mjlab.tasks.tracking.tracking_env_cfg import make_tracking_env_cfg
 
 
 def dollhouse_g1_tracking_env_cfg(
-  num_envs: int = 4096, play: bool = False, reset_perturbation: bool | None = None
+  num_envs: int = 4096,
+  play: bool = False,
+  reset_perturbation: bool | None = None,
+  shoe_probability: float = 0.0,
 ) -> ManagerBasedRlEnvCfg:
   """Training variant, or ``play``: nominal physics and no reset perturbation.
 
   ``reset_perturbation`` overrides the reset-pose perturbation independently
   (evaluation keeps training physics randomization but starts on reference).
+  ``shoe_probability`` puts random shoes on that fraction of resets (events.py).
   """
   perturb = (not play) if reset_perturbation is None else reset_perturbation
-  cfg = make_tracking_env_cfg(num_envs, nominal_physics=play, reset_perturbation=perturb)
+  cfg = make_tracking_env_cfg(
+    num_envs, nominal_physics=play, reset_perturbation=perturb, shoe_probability=shoe_probability
+  )
   cfg.scene.entities = {"robot": G1.get_dollhouse_g1_robot_cfg()}
   action = cfg.actions["joint_pos"]
   assert isinstance(action, JointPositionActionCfg)
