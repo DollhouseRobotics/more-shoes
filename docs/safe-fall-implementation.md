@@ -310,3 +310,12 @@ the gzipped log. The inputs are in `runs/safe-fall-inputs/`: the start bank
 manifest. Vast instance 59753429 is destroyed. It ran 9.55 h at $0.426/h
 for setup, smoke run, run A and run B, about $4.07 in compute. Run B alone
 used about 5.8 h, roughly $2.47.
+
+Checkpoint 2000's native checkpoint (`policy_0002000.pt`, sha256
+`d32a1d0a01c1ce6aa0c6466d03050acf7122a56f4af663a315ebd7bd79957019`, with
+the adapters, frozen prior and tracker; Miniverse
+`tck_fa409c71667a43db8243f018242f9434`) is committed with Git LFS at
+`models/safe-fall/safe_fall_policy_0002000.pt` (owner request 2026-11-15;
+sha256 also in the `.sha256` next to it), loadable with
+`safe_fall_run.policy_from_state`. Run `git lfs pull` after cloning to fetch
+it.

@@ -1292,6 +1292,10 @@ episodes without fall termination with episode clocks staggered at start
 500-iteration linear impact ramp, clean task observations, and a budget of
 at most 2000 iterations (262 M transitions) with a plateau stop.
 
+Checkpoint in Git (owner, 2026-11-15): run B's final checkpoint 2000 is
+committed with Git LFS at `models/safe-fall/safe_fall_policy_0002000.pt`.
+Other run outputs stay out of Git.
+
 ## Get-down CoLA RLFT with AMP on the Stage 2 prior
 
 Decision (owner, 2026-11-09): train a new CoLA task on the latest frozen
