@@ -1,7 +1,7 @@
 """MJLab joystick-steering collection with trainer-owned episode bookkeeping.
 
 Keeps the Stage 1 sensing contract the frozen prior and decoder were trained
-on: the noisy 90-scalar frame with calibration bias and the executed previous
+on: the noisy 87-scalar frame with calibration bias and the executed previous
 normalized action, a ten-frame decoder history padded with the first frame at
 reset, and the Stage 1 physical randomization. Commands, the G1 gpc steering
 reward, the fallen-grace termination and the 20 s timeout are evaluated here

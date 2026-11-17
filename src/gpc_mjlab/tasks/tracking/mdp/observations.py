@@ -11,22 +11,20 @@ import torch
 
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 
-OBS_DIM = 90
-PREV_ACTION = slice(63, 90)  # previous normalized action channels of a frame
+OBS_DIM = 87
+PREV_ACTION = slice(60, 87)  # previous normalized action channels of a frame
 HISTORY = 10
 FUTURE = 10
 ENCODER_FRAME_DIM = 69
 ENCODER_DIM = FUTURE * ENCODER_FRAME_DIM
 LOCAL_STATE_DIM = 64
 
-# Additive uniform sensor-noise half widths per observation block (SM Table A.1;
-# base linear velocity from BeyondMimic's policy observation).
+# Additive uniform sensor-noise half widths per observation block (SM Table A.1).
 NOISE_HALF_WIDTH = (
   (0, 27, 0.01),  # joint position offsets
   (27, 54, 0.5),  # joint velocities
-  (54, 57, 0.5),  # base linear velocity (state estimation)
-  (57, 60, 0.2),  # IMU angular velocity
-  (60, 63, 0.05),  # projected gravity
+  (54, 57, 0.2),  # IMU angular velocity
+  (57, 60, 0.05),  # projected gravity
 )
 
 
@@ -66,12 +64,12 @@ def actor_observation(
   encoder_bias: torch.Tensor,
   default_q: torch.Tensor,
 ) -> torch.Tensor:
-  """Clean 90-scalar proprioceptive frame.
+  """Clean 87-scalar proprioceptive frame.
 
   Joint positions are sensed with the persistent calibration bias and
-  expressed relative to the default pose. Base linear velocity (the robot's
-  state estimate), gyro and gravity use the pelvis IMU frame; the IMU site
-  carries no rotation relative to the pelvis body.
+  expressed relative to the default pose. Gyro and gravity use the pelvis IMU
+  frame; the IMU site carries no rotation relative to the pelvis body. There
+  is no base linear velocity: the frame needs no state estimation.
   """
   quat = state[..., 3:7]
   gravity = K.quat_rotate_inv(
@@ -81,7 +79,6 @@ def actor_observation(
     (
       state[..., 13:40] + encoder_bias - default_q,
       state[..., 40:67],
-      K.quat_rotate_inv(quat, state[..., 7:10]),
       state[..., 10:13],
       gravity,
       prev_action,

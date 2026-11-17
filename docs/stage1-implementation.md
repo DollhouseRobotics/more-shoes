@@ -102,13 +102,14 @@ limit warnings are expected at these budgets; constraint overflow is logged
     `target_rate_fast_rms_rad_s` to its step metrics. It uses the same filter
     coefficients, injected as `HIGHPASS`.
   - `..._fast_max_joint_index` indexes `G1.ACTION_JOINT_NAMES`.
-- Actor observation (90 scalars): sensed joint position (true + calibration
-  bias) minus default pose, joint velocity, pelvis-frame base linear
-  velocity, pelvis gyro, projected gravity, previous executed normalized
-  action. Uniform noise per spec is drawn outside the model. The imagined
-  observation takes base velocity from the model-predicted state. The
-  validation run below used the earlier 87-scalar frame, without base
-  velocity.
+- Actor observation (87 scalars): sensed joint position (true + calibration
+  bias) minus default pose, joint velocity, pelvis gyro, projected gravity,
+  previous executed normalized action. There is no base linear velocity, so
+  the policy needs no state estimation (spec, Observations, 2026-11-16).
+  Uniform noise per spec is drawn outside the model. Runs from 2026-11-05
+  until that change, including the full runs below, used a 90-scalar frame
+  with pelvis-frame base linear velocity after joint velocity; their
+  checkpoints do not load in the current code.
 - Action: the decoder output is clipped to ±5 normalized units in collection,
   imagination and deployment alike, purely as a numerical guard
   (`real/action_clip_fraction` and `actor/action_clip_fraction` are logged).

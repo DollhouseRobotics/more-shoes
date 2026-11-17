@@ -34,7 +34,7 @@ publish exactly as before).
 ## Teacher contract
 
 `--teacher` is a Stage 1 or Stage 1.5 `policy_state()` file, as agreed with
-the Stage 1.5 implementation: `tracker` (a `Tracker(690, 900, 27)` state
+the Stage 1.5 implementation: `tracker` (a `Tracker(690, 870, 27)` state
 dict with its fixed encoder/history normalizers), `iteration`, `cfg` with
 `action_clip` (5.0, checked) and, for Stage 1.5, `stage = "1.5"` with its
 initialization and stratification identities. The teacher is loaded in eval
@@ -58,7 +58,7 @@ A run directory refuses a different teacher on resume.
   `FSQTokenization`: consecutive groups, little-endian mixed radix over level
   indices). Unpacking uses float `Floor` arithmetic so it exports to ONNX.
 - Prior input: the newest frame of the teacher decoder's history at the same
-  state and time as the label, that is, the noisy 90-scalar sensor frame with
+  state and time as the label, that is, the noisy 87-scalar sensor frame with
   the executed previous action. The deployment graph uses the clean frame with
   no calibration bias, as the Stage 1 export does.
 - Observation statistics: float64 mean/variance updated by EMA 0.999 from each

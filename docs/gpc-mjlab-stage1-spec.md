@@ -196,24 +196,26 @@ future reference frames directly.
 | --- | --- | --- | --- |
 | Joint positions relative to the default pose | 27 | Uniform [-0.01, 0.01] rad per dimension | SM Table A.1, Decision |
 | Joint velocities | 27 | Uniform [-0.5, 0.5] rad/s per dimension | SM Table A.1, Decision |
-| Base linear velocity in the base frame, from state estimation | 3 | Uniform [-0.5, 0.5] m/s per dimension | BM-code, Decision |
 | Base angular velocity from the IMU | 3 | Uniform [-0.2, 0.2] rad/s per dimension | SM Table A.1, Decision |
 | Gravity projected into the base frame | 3 | Uniform [-0.05, 0.05] per dimension | SM Table A.1, Decision |
 | Previous normalized action | 27 | No additional sensor corruption | SM Table A.1, Decision |
 
-Each observation has 90 scalars, in the table's order. The last 10
+Each observation has 87 scalars, in the table's order. The last 10
 observations include the current observation and nine preceding observations,
-each paired with its previous action. This gives 900 history scalars and, with
-the selected 16D latent, 916 decoder inputs. These dimensions are derived; the
+each paired with its previous action. This gives 870 history scalars and, with
+the selected 16D latent, 886 decoder inputs. These dimensions are derived; the
 corresponding stock-G1 paper observation has 93 scalars per frame.
 
-Base linear velocity is our decision of 2026-11-05. Robo-GPC Section 3.2
-omits it because its robot had no state estimation. The Dollhouse robot does
-estimate base velocity, and the Stage 1 validation run without it drifted
-0.4–0.6 m in 10 s while holding a single standing pose. The term matches
-BeyondMimic's policy `base_lin_vel`: the pelvis free-joint linear velocity in
-the pelvis frame, with BeyondMimic's ±0.5 m/s uniform noise. The rewards are
-unchanged. Checkpoints with the earlier 87-scalar frame are not compatible.
+The frame has no base linear velocity and needs no state estimation, as in
+Robo-GPC Section 3.2. This is our decision of 2026-11-16 and supersedes the
+2026-11-05 decision that added the pelvis-frame base linear velocity (an
+odometry estimate on the robot, BeyondMimic's `base_lin_vel` with ±0.5 m/s
+noise) to make a 90-scalar frame. That term was added after the Stage 1
+validation run without it drifted 0.4–0.6 m in 10 s while holding a single
+standing pose; watch standing drift in the next run. The rewards are
+unchanged. Checkpoints with the 90-scalar frame are not compatible with the
+current code, including every Stage 1, 1.5 and 2 checkpoint and every
+downstream policy trained from 2026-11-05 until this change.
 
 The decoder does not receive absolute root or anchor position, privileged
 simulator context or a direct reference-motion input. Position has no stable
@@ -974,10 +976,9 @@ but does not specify model or feed-forward width.
 ### Prior observations
 
 Condition the prior on one current proprioceptive observation frame, not the
-decoder's ten-frame sensor history. Use the selected 90-scalar per-frame
+decoder's ten-frame sensor history. Use the selected 87-scalar per-frame
 observation channels and order: 27 joint-position offsets, 27 joint velocities,
-3 base linear-velocity values, 3 gyro values, 3 projected-gravity values and
-27 previous-action values.
+3 gyro values, 3 projected-gravity values and 27 previous-action values.
 Previous action remains part of that single frame; do not add a separate
 sequence of past FSQ outputs. Encode the frame into the transformer's
 observation context using GPC-code's normalized-input MLP structure: linear
@@ -987,7 +988,7 @@ preserving the source experiment's tie to model width.
 
 This is our explicit single-frame decision following Robo-GPC's current-
 observation conditioning, not a claim that the paper specifies our Dollhouse
-90-dimensional layout. Keep the frozen action decoder's ten-frame history
+87-dimensional layout. Keep the frozen action decoder's ten-frame history
 unchanged. At each control step, generate the grouped codes autoregressively
 conditioned on this observation and earlier grouped codes within that same
 step, as in Robo-GPC Equation 2. Do not carry prior-step code tokens as an
@@ -1162,7 +1163,7 @@ CoLA paper gives the tracking-reward forms and regularizer weights only.
 
 Our adaptations: the robot, sensing, physical randomization, actuation and
 50 Hz control are the Stage 1 contract the prior and decoder were trained on
-(90-scalar noisy frame, calibration bias, ten-frame decoder history),
+(87-scalar noisy frame, calibration bias, ten-frame decoder history),
 not the G1 gpc ProtoMotions observation. Resets are the default standing
 pose with uniform yaw and ±0.02 rad joint noise on flat ground. The
 action-rate term uses the physical target change of the executed normalized

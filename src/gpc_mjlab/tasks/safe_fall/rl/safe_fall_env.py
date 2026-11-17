@@ -1,7 +1,7 @@
 """MJLab Safe-Fall collection with trainer-owned episode bookkeeping.
 
 Keeps the Stage 1 sensing contract the frozen prior and decoder were trained
-on (noisy 90-scalar frame with calibration bias, executed previous action,
+on (noisy 87-scalar frame with calibration bias, executed previous action,
 ten-frame decoder history padded with the first frame at reset) and the
 Stage 1 physical randomization. The CoLA adapter's task input is the newest
 five clean task frames (``mdp.task_frame``), padded the same way at reset.
