@@ -95,6 +95,26 @@ static inspection, a clean import or an attractive recording alone.
   remains unverified. Do not claim correctness or full validation, fabricate
   results, or spend unapproved compute to hide the limitation.
 
+## Stage 1 tracker success metric
+
+Always measure the success of motions produced by a Stage 1 tracker with the
+contact-aware quality metric in `src/gpc_mjlab/tasks/tracking/rl/contact_quality.py`
+(`gpc-evaluate-contact-quality`), described in
+[docs/contact-quality-evaluation.md](docs/contact-quality-evaluation.md). A
+rollout succeeds when `quality_pass` is true (track × contact ≥ 0.5).
+
+- The SuperMimic pelvis height/tilt check stays the training termination, but
+  it is not a success measure on its own: it passes flat-footed jumps and
+  crawls with the wrong limbs on the floor. Report it next to the new metric
+  when useful, never instead of it.
+- Report pass rate, quality, track, contact and missed visible flights per
+  motion type (for example jumps, crawls, locomotion). Contact is a product
+  over floor-contact groups, so compare scores within a motion type.
+- Back claims about a motion with an overlay render (`--render`) of the
+  windows involved, and keep the per-window `windows.jsonl` as evidence.
+- The metric's constants are prototype values. Change them only with renders
+  showing why, and record the change in the report and the spec.
+
 ## Required Miniverse integration
 
 Implement metric logging and checkpoint publication with the

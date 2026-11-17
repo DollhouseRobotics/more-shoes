@@ -389,6 +389,15 @@ Retain SuperMimic's differentiable predicted failure probability and cumulative
 survival weights in imagined actor/critic rollouts, rather than applying a
 hard threshold that cuts their gradients. Episode-boundary handling is below.
 
+Decision (owner, 2026-11-17): the success of motions produced by a Stage 1
+tracker is measured with the contact-aware quality metric
+(`rl/contact_quality.py`, [report](contact-quality-evaluation.md)): torso-aligned
+body and pelvis-height tracking times agreement of key-body floor contacts and
+visible ballistic flights, passing at quality ≥ 0.5. The SuperMimic check above
+remains the training termination and is no longer a success measure by itself.
+Stage 1.5 stratification still uses the SuperMimic success rule; switching it
+is a separate decision.
+
 ## Initialization and episode boundaries
 
 Reset to the selected motion/start time with the reference joint pose, base
