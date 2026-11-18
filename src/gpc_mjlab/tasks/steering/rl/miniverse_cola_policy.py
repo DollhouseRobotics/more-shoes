@@ -22,10 +22,8 @@
 
 
 def _command(commands, key, default):
-  try:
-    return commands[key]
-  except KeyError:
-    return default
+  # Miniverse's policy sandbox has no KeyError or tuple builtins.
+  return commands[key] if key in commands else default
 
 
 WAIST_YAW = JOINT_NAMES.index("waist_yaw_joint")
@@ -95,8 +93,10 @@ class Policy:
     if reset:
       self.slewed = (0.0, 0.0)
     step = GAZE["rate"] / self.policy_hz
-    self.slewed = tuple(
-      float(a + np.clip(b - a, -step, step)) for a, b in zip(self.slewed, goal, strict=True)
+    (yaw0, pitch0), (yaw1, pitch1) = self.slewed, goal
+    self.slewed = (
+      float(yaw0 + np.clip(yaw1 - yaw0, -step, step)),
+      float(pitch0 + np.clip(pitch1 - pitch0, -step, step)),
     )
     gaze_yaw, pitch = self.slewed
     angle = self.anchor + self.facing - yaw
