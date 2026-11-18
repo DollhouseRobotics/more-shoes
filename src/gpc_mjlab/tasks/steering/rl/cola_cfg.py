@@ -42,7 +42,7 @@ class RlftCfg:
   numbered_interval: int = 500  # retained native policy files
   seed: int = 1729
   eval_seed: int = 99173
-  flush_seconds: float = 20.0
+  flush_seconds: float = 20.0  # unused since miniverse-sdk 0.9; stored configs still name it
   tf32: bool = True  # transformer matmuls in rollout and PPO alike; decoder/sim FP32
   export_workers: int = 1  # one export (~1 CPU min) per checkpoint interval
 

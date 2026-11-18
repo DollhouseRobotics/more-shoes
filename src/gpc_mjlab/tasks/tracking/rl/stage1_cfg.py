@@ -44,7 +44,7 @@ class Stage1Cfg:
   checkpoint_interval: int = 1000  # policy checkpoints, each published to Miniverse
   resume_interval: int = 1000  # native resumable state, overwritten in place (was 250)
   log_interval: int = 10
-  flush_seconds: float = 20.0
+  flush_seconds: float = 20.0  # unused since miniverse-sdk 0.9; stored configs still name it
   compile: bool = True  # torch.compile the imagined step (CPU smoke runs may disable)
   # Replay each model update and each actor+critic update from one CUDA graph
   # (needs compile and CUDA; same calculation without per-kernel host launches).

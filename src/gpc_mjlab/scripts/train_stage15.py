@@ -9,7 +9,7 @@ The Stage 1 initialization is the frozen ``stage1_init.pt`` recorded in the
 stratification manifest. ``consolidation_weight`` has no default and must be
 set. Re-running with the same ``--run-dir`` resumes ``resume.pt`` and the same
 Miniverse run; the stored config, Stage 1 checkpoint and manifest identities
-must match. Requires MINIVERSE_API_TOKEN.
+must match. View it with ``miniverse serve`` on the run directory's parent.
 """
 
 from __future__ import annotations
@@ -60,9 +60,8 @@ def main() -> None:
   print(
     json.dumps(
       {
-        "miniverse_run": run.binding["run_id"],
+        "miniverse_run": str(run.telemetry.run.dir),
         "bundle": run.binding["bundle_id"],
-        "source_revision": run.binding["source_revision"],
         "role_envs": run.trainer.identity["role_envs"],
       }
     ),

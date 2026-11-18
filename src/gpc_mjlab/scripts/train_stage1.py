@@ -4,7 +4,7 @@ Example:
   gpc-train-stage1 --motions data/motions --run-dir runs/stage1-val --iterations 20000 \\
     --set seed=1
 Re-running the same command resumes from ``<run-dir>/resume.pt`` and the same
-Miniverse run. Requires MINIVERSE_API_TOKEN.
+Miniverse run. View it with ``miniverse serve`` on the run directory's parent.
 """
 
 from __future__ import annotations
@@ -42,9 +42,8 @@ def main() -> None:
   print(
     json.dumps(
       {
-        "miniverse_run": run.binding["run_id"],
+        "miniverse_run": str(run.telemetry.run.dir),
         "bundle": run.binding["bundle_id"],
-        "source_revision": run.binding["source_revision"],
       }
     ),
     flush=True,

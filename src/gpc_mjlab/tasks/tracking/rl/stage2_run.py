@@ -2,7 +2,7 @@
 
 The run directory is the durable identity of one prior-training job, laid out
 like Stage 1's: ``miniverse.json`` (run binding, teacher identity),
-``miniverse-spool``, ``metrics.jsonl``, ``preservation.jsonl``,
+Miniverse run files, ``metrics.jsonl``, ``preservation.jsonl``,
 ``resume.pt`` (resumable state, every ``latest_interval`` iterations),
 ``checkpoints/latest.pt`` (latest inference state, same cadence), and
 ``checkpoints/policy_*.pt`` (numbered retention). Every saved inference step
@@ -29,7 +29,7 @@ from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import stage2_export as X
 from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM
-from gpc_mjlab.tasks.tracking.rl.stage1_run import ORGANIZATION_ID, provenance, upload_bundle
+from gpc_mjlab.tasks.tracking.rl.stage1_run import provenance
 from gpc_mjlab.tasks.tracking.rl.stage2 import Stage2Trainer, dist_world
 from gpc_mjlab.tasks.tracking.rl.stage2_async import (
   CTX,
@@ -38,7 +38,7 @@ from gpc_mjlab.tasks.tracking.rl.stage2_async import (
   export_worker_init,
 )
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
-from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry, client
+from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry
 
 TEACHER_STATUSES = ("smoke", "stage1", "stage1.5-candidate", "stage1.5-accepted")
 NAME = "GPC motion prior"
@@ -192,8 +192,8 @@ class Stage2Run:
     self.starts = MotionLibrary(self.motions, "cpu", clip_names=self.start_names)
     self.binding_path = self.run_dir / "miniverse.json"
     self.binding = self._bind_miniverse()
-    self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
-    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+    self.telemetry = Telemetry(self.run_dir, f"gpc-mjlab stage2 {self.job_id}")
+    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run)
 
   # --- Miniverse binding --------------------------------------------------
   def _graph(self) -> X.PriorPolicyGraph:
@@ -234,30 +234,9 @@ class Stage2Run:
       {"iteration": 0, "job": self.job_id},
       self._metadata(prov),
     )
-    uploaded = upload_bundle(Path(info["archive"]), f"{bundle_id}:{info['archive_sha256']}")
-    revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
-    if uploaded.get("state") != "ready" or not revision:
-      raise RuntimeError(f"source bundle not ready: {uploaded}")
-    run = (
-      client()
-      .training(spool_dir=self.run_dir / "miniverse-spool")
-      .create(
-        f"gpc-mjlab stage2 {self.job_id}",
-        bundle_id,
-        revision,
-        organization_id=ORGANIZATION_ID,
-        project="gpc-mjlab",
-        config=prov,
-        tags=["stage2", "prior", f"width-{self.cfg.d_model}", f"teacher-{self.teacher_status}"],
-        idempotency_key=f"gpc-mjlab:stage2:{self.job_id}",
-      )
-    )
     binding = {
-      "run_id": run.id,
       "bundle_id": bundle_id,
-      "source_revision": revision,
       "source_bundle": info,
-      "upload": uploaded,
       "teacher": teacher | {"status": self.teacher_status},
       "provenance": prov,
       "created": time.time(),
@@ -333,15 +312,7 @@ class Stage2Run:
 
   # --- loop ---------------------------------------------------------------------
   def log(self, metrics: dict, step: int) -> None:
-    metrics = (
-      metrics
-      | self.publisher.summary()
-      | {
-        "telemetry/flushes": float(self.telemetry.flushes),
-        "telemetry/flush_failures": float(self.telemetry.flush_failures),
-      }
-    )
-    self.telemetry.log(metrics, step)
+    self.telemetry.log(metrics | self.publisher.summary(), step)
 
   def _log_evaluation(self, iteration: int, metrics: dict, before: dict, after: dict) -> None:
     with (self.run_dir / "preservation.jsonl").open("a") as f:
@@ -468,6 +439,5 @@ class Stage2Run:
       self.drain_exports(wait=True)
       if self.exporter is not None:
         self.exporter.shutdown()
-      self.publisher.wait(3600)
       self.log(self.publisher.summary(), t.iteration)
       self.telemetry.close()

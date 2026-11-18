@@ -117,42 +117,66 @@ rollout succeeds when `quality_pass` is true (track × contact ≥ 0.5).
 
 ## Required Miniverse integration
 
-Implement metric logging and checkpoint publication with the
-[Miniverse SDK](https://github.com/DollhouseRobotics/miniverse-sdk), including
-its training dependencies. Read the SDK's current `miniverse agent-help
-training` and bundle/controller instructions before implementing the integration.
-Every training run, including smoke and validation runs, needs a private
-Dollhouse Robotics organization-owned Miniverse training run. Retain its run ID
-and durable metric spool across resume. Record the resolved configuration,
-seeds, dependency/code revisions, dataset manifest and robot asset identity.
+Log metrics and publish checkpoints with `miniverse-sdk` 0.9, pinned in
+`pyproject.toml`. It installs the `miniverse` Python package and the
+`miniverse` executable. Versions 0.8 and earlier were an uploader for
+miniverse.bot's retired cloud training API (`miniverse_sdk`, `TrainingRun`,
+`/api/v1/training-runs`, `bundle upload`, hosted test sessions,
+`MINIVERSE_API_TOKEN`). Those endpoints are gone; do not use or restore them.
+Before changing the integration, run `uv run miniverse agent-help` and read its
+`run-directory`, `metrics`, `bundles` and `hosting` topics, and the
+[miniverse skill](https://github.com/DollhouseRobotics/miniverse/tree/main/skills/miniverse).
 
+Every training run, including smoke and validation runs, is a local Miniverse
+run. Its `--run-dir` is the Miniverse run directory
+(`src/gpc_mjlab/tasks/tracking/rl/telemetry.py`). `miniverse.init` keeps
+`run.json`, `base.mini` (the run's source bundle) and one metric file per
+process start under `metrics/`. Each published checkpoint is
+`checkpoints/step-<N>/`. Resume reuses the same directory and base. Record
+the resolved configuration, seeds, dependency/code revisions, dataset manifest
+and robot asset identity in the run directory (`config.json`, `miniverse.json`).
+
+- While training, serve the runs and give the user a URL they can open.
+  `miniverse serve` binds to loopback and has no access control; never expose
+  it publicly. In an orb, run it as a supervised service and share the portal
+  URL it prints:
+  `amp orb service start miniverse --command 'uv run miniverse serve runs --port $PORT' --portal`.
+  `serve` lists the run directories directly under the directory it is given.
+  When training runs on a remote GPU host, run `miniverse serve` there, forward
+  its port with `ssh -N -L`, and expose the forwarded port with
+  `amp orb portal <port>`.
 - Log optimization, real rollout, evaluation and throughput metrics throughout
   training. Stage 1 must expose world-model prediction error, actor/critic
   losses, real tracking errors and returns, failure/episode-length statistics,
-  FSQ usage/saturation and actuator saturation. Flush metrics at least every
-  30 seconds while training, and at checkpoint and shutdown boundaries.
-- Publish a Miniverse training checkpoint for every saved policy checkpoint,
-  using the exact exported inference models at the same training step. Pin a
-  ready source bundle revision with the actual robot, controller, required
-  reference examples and model interface. Keep native resumable checkpoints
-  separately; inference exports do not replace optimizer/replay/RNG state.
+  FSQ usage/saturation and actuator saturation. `run.log` streams metrics to
+  disk as they are logged; they are also appended to `metrics.jsonl`.
+- Publish a Miniverse checkpoint (`run.checkpoint`) for every saved policy
+  checkpoint, using the exact exported inference models at the same training
+  step. A checkpoint replaces only the base bundle's named ONNX models. The base
+  fixes the robot, controller, reference examples, commands and model interface
+  for the whole run; changing any of them needs a new run directory. Keep native
+  resumable checkpoints separately; inference exports do not replace
+  optimizer/replay/RNG state.
 - Build task-appropriate interactive controls. Trackers need a working motion
   switcher over several named references. Stage 1.5 needs mastered and
   challenging examples. Joystick policies need joystick controls. Include
   frozen companion models when needed, such as the Stage 2 action decoder.
   Videos, static previews and stale or placeholder weights do not satisfy this.
-- Verify export parity against native inference and exercise the published
-  checkpoint's controls and rollouts. Record run/checkpoint IDs, exact revision
-  links, export identities and validation results. Show evidence from the
-  actual published checkpoint rather than a different local model.
-- Use stable SDK idempotency keys and its durable retry/spooling behavior.
-  Preserve failed uploads for retry, make failures visible and do not report a
-  checkpoint as published until Miniverse confirms a ready revision. A resumed
-  run must not silently create a new run or overwrite checkpoint identity.
-- Keep credentials out of Git and logs. Source bundles, checkpoints and
-  reference examples must remain private unless public sharing is explicitly
-  authorized. Package only a small representative reference set, not the
-  private full corpus, in the interactive demonstration.
+- Verify export parity against native inference. Then open the published
+  checkpoint in the served training view, exercise its controls and rollouts,
+  and save the view's RRD recording into the run's `recordings/` as evidence.
+  Record checkpoint steps, export identities and validation results, and show
+  evidence from the actual published checkpoint rather than a different local
+  model.
+- Pushing a run to miniverse.bot is optional and only on request:
+  `miniverse push RUN_DIR [--watch]` with a personal access token in
+  `MINIVERSE_TOKEN`, under the Dollhouse Robotics organization
+  (`--organization`) on first push. Source bundles, checkpoints and reference
+  examples must remain private unless public sharing is explicitly authorized.
+  Package only a small representative reference set, not the private full
+  corpus, in the interactive demonstration.
+- Keep credentials out of Git, logs and committed files. A pushed run's
+  `.miniverse/push.json` holds a write token for that hosted run.
 
 Keep telemetry in the training lifecycle and Miniverse export/controller code
 in the export path. Do not couple stateless MDP terms to network I/O. Observe

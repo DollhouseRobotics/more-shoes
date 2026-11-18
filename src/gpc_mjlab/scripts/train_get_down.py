@@ -8,7 +8,8 @@ Example:
 contain bones-floor); ``--starts`` is the Safe-Fall joystick-rollout bank from
 gpc-collect-safe-fall-starts. Re-running the same command resumes
 ``<run-dir>/resume.pt`` and the same Miniverse run; the stored configuration
-is authoritative. Requires MINIVERSE_API_TOKEN.
+is authoritative.
+View it with ``miniverse serve`` on the run directory's parent.
 """
 
 from __future__ import annotations
@@ -56,9 +57,8 @@ def main() -> None:
   print(
     json.dumps(
       {
-        "miniverse_run": run.binding["run_id"],
+        "miniverse_run": str(run.telemetry.run.dir),
         "bundle": run.binding["bundle_id"],
-        "source_revision": run.binding["source_revision"],
       }
     ),
     flush=True,

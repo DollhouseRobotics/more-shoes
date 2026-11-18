@@ -37,7 +37,7 @@ Python headers PyTorch's Triton kernels compile against:
 
 ```bash
 uv sync --extra cu130        # or --extra cpu
-export HF_TOKEN=... MINIVERSE_API_TOKEN=...
+export HF_TOKEN=...
 uv run gpc-prepare-motions --source data/bones-seed-50h --output data/motions
 uv run gpc-train-stage1 --motions data/motions --run-dir runs/<job> --iterations <N>
 uv run gpc-evaluate-stage1 --motions data/motions --run-dir runs/<job> \
@@ -45,9 +45,11 @@ uv run gpc-evaluate-stage1 --motions data/motions --run-dir runs/<job> \
 ```
 
 Re-running `gpc-train-stage1` with the same `--run-dir` resumes the native
-state and the same private Miniverse run. Every policy checkpoint is exported,
-checked for parity and published as a Miniverse checkpoint with a motion
-switcher over held-out example references.
+state and the same Miniverse run. Every policy checkpoint is exported, checked
+for parity and published into the run directory as a Miniverse checkpoint with
+a motion switcher over held-out example references. Watch metrics and run
+checkpoints in the browser with `uv run miniverse serve runs` (in an orb, as a
+supervised service with a portal; see [AGENTS.md](AGENTS.md)).
 
 ## Training stages
 
@@ -82,11 +84,15 @@ correctness before full training.
 
 ## Metrics and checkpoint Miniverses
 
-All training runs, including quick validation runs, must use the
-[Miniverse SDK](https://github.com/DollhouseRobotics/miniverse-sdk) to log
-metrics and publish checkpoints to a private Dollhouse Robotics Miniverse run.
-Flush metrics during training so runs can be monitored live. Retain the run ID
-across resume and record code, configuration, dataset and robot revisions.
+All training runs, including quick validation runs, log metrics and publish
+checkpoints with the `miniverse` package from
+[`miniverse-sdk`](https://pypi.org/project/miniverse-sdk/) 0.9. Each `--run-dir`
+is a local Miniverse run directory that `miniverse serve` shows live, with
+metric graphs and checkpoints that run in the browser. Resume keeps the same
+run, and the run directory records code, configuration, dataset and robot
+revisions. `miniverse push` can mirror a run to a private miniverse.bot run on
+request. The cloud training API used by `miniverse-sdk` 0.8 and earlier is
+retired.
 
 Every saved policy checkpoint must have a corresponding Miniverse checkpoint
 with the exact exported policy and an interactive demonstration suited to its
@@ -97,7 +103,7 @@ Miniverse running different weights is not a checkpoint demonstration.
 
 Keep native resumable training checkpoints as well. Validate exported-policy
 parity and the checkpoint Miniverse, and report publication failures rather
-than silently dropping telemetry. Publishing to Miniverse does not authorize
+than silently dropping telemetry. Pushing to miniverse.bot does not authorize
 making private models or datasets public.
 
 ## Working on this project

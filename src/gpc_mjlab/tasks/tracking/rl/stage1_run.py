@@ -1,11 +1,12 @@
 """Stage 1 run lifecycle: provenance, Miniverse run, loop, checkpoints, resume.
 
-A run directory is the durable identity of one training job. It holds the
-Miniverse run binding (``miniverse.json``), the SDK metric spool, local
+A run directory is the durable identity of one training job and is also its
+Miniverse run directory (see ``telemetry``). It holds the run binding
+(``miniverse.json``: source bundle and provenance), Miniverse and local
 metrics, evaluation and preservation records, native policy checkpoints, the
-resumable state (``resume.pt``, overwritten atomically) and the checkpoint
-publication ledger. Restarting with the same directory resumes the same
-Miniverse run and spool; it never creates a second run.
+resumable state (``resume.pt``, overwritten atomically), published
+checkpoints and their ledger. Restarting with the same directory resumes the
+same Miniverse run; it never creates a second run.
 """
 
 from __future__ import annotations
@@ -34,9 +35,8 @@ from gpc_mjlab.tasks.tracking.rl import standing as S
 from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, Stage1Trainer, build_kinematics
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stage2_async import CTX, export_worker_init
-from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry, client
+from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry
 
-ORGANIZATION_ID = "org_c31f7a5821b2428f9c242705f8962699"  # Dollhouse Robotics
 REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
@@ -117,28 +117,6 @@ def _has(package: str) -> bool:
     return True
   except md.PackageNotFoundError:
     return False
-
-
-def upload_bundle(archive: Path, key: str) -> dict:
-  out = subprocess.run(
-    [
-      sys.executable,
-      "-m",
-      "miniverse_sdk",
-      "--json",
-      "bundle",
-      "upload",
-      str(archive),
-      "--idempotency-key",
-      key,
-    ],
-    capture_output=True,
-    text=True,
-    check=False,
-  )
-  if out.returncode:
-    raise RuntimeError(f"bundle upload failed ({out.returncode}): {out.stdout}\n{out.stderr}")
-  return json.loads(out.stdout)
 
 
 def export_policy_checkpoint(
@@ -243,8 +221,8 @@ class Stage1Run:
     self.standing_poses = self._standing_poses()
     self.binding_path = self.run_dir / "miniverse.json"
     self.binding = self._bind_miniverse()
-    self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
-    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+    self.telemetry = Telemetry(self.run_dir, f"gpc-mjlab stage1 {self.job_id}")
+    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run)
     # Exports, parity, the native closed loop and the standing check take CPU
     # minutes; background processes run them while training continues.
     self.exporter: ProcessPoolExecutor | None = None
@@ -288,30 +266,9 @@ class Stage1Run:
         "visibility": "private",
       },
     )
-    uploaded = upload_bundle(Path(info["archive"]), f"{bundle_id}:{info['archive_sha256']}")
-    revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
-    if uploaded.get("state") != "ready" or not revision:
-      raise RuntimeError(f"source bundle not ready: {uploaded}")
-    run = (
-      client()
-      .training(spool_dir=self.run_dir / "miniverse-spool")
-      .create(
-        f"gpc-mjlab stage1 {self.job_id}",
-        bundle_id,
-        revision,
-        organization_id=ORGANIZATION_ID,
-        project="gpc-mjlab",
-        config=prov,
-        tags=["stage1", "tracker", "validation"],
-        idempotency_key=f"gpc-mjlab:stage1:{self.job_id}",
-      )
-    )
     binding = {
-      "run_id": run.id,
       "bundle_id": bundle_id,
-      "source_revision": revision,
       "source_bundle": info,
-      "upload": uploaded,
       "provenance": prov,
       "created": time.time(),
     }
@@ -376,15 +333,7 @@ class Stage1Run:
 
   # --- loop ---------------------------------------------------------------------
   def log(self, metrics: dict, step: int) -> None:
-    metrics = (
-      metrics
-      | self.publisher.summary()
-      | {
-        "telemetry/flushes": float(self.telemetry.flushes),
-        "telemetry/flush_failures": float(self.telemetry.flush_failures),
-      }
-    )
-    self.telemetry.log(metrics, step)
+    self.telemetry.log(metrics | self.publisher.summary(), step)
 
   def evaluate(self) -> None:
     t = self.trainer
@@ -467,7 +416,6 @@ class Stage1Run:
     self.drain_exports(wait=True)
     if self.exporter is not None:
       self.exporter.shutdown()
-    self.publisher.wait(3600)
     self.log(self.publisher.summary(), t.iteration)
     self.telemetry.close()
 

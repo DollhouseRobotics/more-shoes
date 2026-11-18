@@ -33,7 +33,6 @@ class GetDownRun(SF.SafeFallRun):
   stage = "rlft-get-down"
   title = "gpc-mjlab get-down CoLA RLFT (AMP)"
   run_prefix = "get-down"
-  tags = ("rlft", "cola", "get-down", "amp")
   export_fn = staticmethod(export_checkpoint)
   eval_keys = (
     "reward/task",

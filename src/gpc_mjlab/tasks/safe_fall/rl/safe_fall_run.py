@@ -106,7 +106,6 @@ class SafeFallRun(ColaRun):
   stage = "rlft-safe-fall"
   title = "gpc-mjlab Safe-Fall CoLA RLFT"
   run_prefix = "safe-fall"
-  tags = ("rlft", "cola", "safe-fall")
   export_fn = staticmethod(export_checkpoint)
   eval_keys = (
     "reward/task",

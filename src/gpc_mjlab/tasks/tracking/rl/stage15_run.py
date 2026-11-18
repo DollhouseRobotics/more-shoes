@@ -16,15 +16,10 @@ from pathlib import Path
 
 from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import stratification as S
-from gpc_mjlab.tasks.tracking.rl.stage1_run import (
-  ORGANIZATION_ID,
-  Stage1Run,
-  provenance,
-  upload_bundle,
-)
+from gpc_mjlab.tasks.tracking.rl.stage1_run import Stage1Run, provenance
 from gpc_mjlab.tasks.tracking.rl.stage15 import Stage15Trainer
 from gpc_mjlab.tasks.tracking.rl.stage15_cfg import Stage15Cfg
-from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry, client
+from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry
 
 BUNDLE_NAME = "GPC Stage 1.5 refined tracker"
 
@@ -78,8 +73,8 @@ class Stage15Run(Stage1Run):
     self.examples_names = [c["name"] for c in self.examples.clips]
     self.standing_poses = self._standing_poses()
     self.binding = stored or self._bind_miniverse()
-    self.telemetry = Telemetry(self.run_dir, self.binding["run_id"], cfg.flush_seconds)
-    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run, self.job_id)
+    self.telemetry = Telemetry(self.run_dir, f"gpc-mjlab stage1.5 {self.job_id}")
+    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run)
 
   def _bind_miniverse(self) -> dict:
     t = self.trainer
@@ -118,30 +113,9 @@ class Stage15Run(Stage1Run):
         "visibility": "private",
       },
     )
-    uploaded = upload_bundle(Path(info["archive"]), f"{bundle_id}:{info['archive_sha256']}")
-    revision = uploaded.get("revisionId") or uploaded.get("revision", {}).get("id")
-    if uploaded.get("state") != "ready" or not revision:
-      raise RuntimeError(f"source bundle not ready: {uploaded}")
-    run = (
-      client()
-      .training(spool_dir=self.run_dir / "miniverse-spool")
-      .create(
-        f"gpc-mjlab stage1.5 {self.job_id}",
-        bundle_id,
-        revision,
-        organization_id=ORGANIZATION_ID,
-        project="gpc-mjlab",
-        config=prov,
-        tags=["stage1.5", "tracker", "refinement"],
-        idempotency_key=f"gpc-mjlab:stage15:{self.job_id}",
-      )
-    )
     binding = {
-      "run_id": run.id,
       "bundle_id": bundle_id,
-      "source_revision": revision,
       "source_bundle": info,
-      "upload": uploaded,
       "provenance": prov,
       "example_segments": [c["name"] for c in self.example_segments],
       "created": time.time(),

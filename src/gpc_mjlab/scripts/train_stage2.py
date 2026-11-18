@@ -9,8 +9,8 @@ Example:
   gpc-train-stage2 --motions data/motions --teacher runs/stage15/checkpoints/policy_0020000.pt \\
     --teacher-status stage1.5-accepted --run-dir runs/stage2 --iterations 2000
 Re-running the same command resumes ``<run-dir>/resume.pt`` and the same
-Miniverse run; the stored configuration is authoritative. Requires
-MINIVERSE_API_TOKEN.
+Miniverse run; the stored configuration is authoritative.
+View it with ``miniverse serve`` on the run directory's parent.
 
 Data-parallel training on several GPUs (one rank per GPU, 1024 environments
 and 1024-example minibatches per rank, averaged gradients):
@@ -97,9 +97,8 @@ def main() -> None:
     print(
       json.dumps(
         {
-          "miniverse_run": run.binding["run_id"],
+          "miniverse_run": str(run.telemetry.run.dir),
           "bundle": run.binding["bundle_id"],
-          "source_revision": run.binding["source_revision"],
           "teacher": run.binding["teacher"],
           "ranks": world,
         }

@@ -87,7 +87,6 @@ class CrouchRun(ColaRun):
   stage = "rlft-crouch"
   title = "gpc-mjlab crouch CoLA RLFT"
   run_prefix = "crouch"
-  tags = ("rlft", "cola", "crouch")
   export_fn = staticmethod(export_checkpoint)
   eval_keys = (
     "reward/task",

@@ -39,9 +39,11 @@ defaults for the new implementation.
 - **Robot asset**: [Dollhouse Robotics robots](https://github.com/DollhouseRobotics/robots),
   pinned at `3e5fc3bd29858213626cdf7711803aab8a09611d`, for the canonical
   `g1_body25_head2` definition and colocated resources.
-- **Miniverse SDK**: [training-run and checkpoint instructions](https://github.com/DollhouseRobotics/miniverse-sdk/blob/4ca0e3064eedaf7d357e83c81f76f8dac24a9a7b/src/miniverse_sdk/agent_help/training.md),
-  inspected at `4ca0e3064eedaf7d357e83c81f76f8dac24a9a7b`. Pin the actual
-  SDK version used by the implementation and follow its matching API docs.
+- **Miniverse SDK**: `miniverse-sdk` 0.9.0 from PyPI (the `miniverse` Python
+  package and executable), pinned in `pyproject.toml`; follow its installed
+  `miniverse agent-help` topics and the
+  [miniverse skill](https://github.com/DollhouseRobotics/miniverse/tree/main/skills/miniverse).
+  Versions 0.8 and earlier targeted a cloud training API that is retired.
 - **ER**: [Extreme-RGMT, arXiv:2607.20110v1](https://arxiv.org/pdf/2607.20110v1),
   Table II, for the selected additional dynamics-randomization ranges, and
   Sections IV-C and V for Stage 1.5 stratification, PACE and STAR.
@@ -766,17 +768,19 @@ Numeric acceptance gates and the quick-run budget remain open.
 ## Miniverse metrics and checkpoint telemetry
 
 These requirements apply to every stage and every training run, including
-smoke, quick-validation and comparison runs. Implement them with the Miniverse
-SDK's training API and training dependencies. Each run must have a private
-Dollhouse Robotics organization-owned Miniverse training run, created from a
-ready source bundle revision. Record its run ID with the native run state and
-resume the same run and durable metric spool after an interruption.
+smoke, quick-validation and comparison runs. Implement them with the
+`miniverse` package (`miniverse.init`, `run.log`, `run.checkpoint`,
+`run.finish`). Each run's directory is its Miniverse run directory, based on
+the run's source bundle; resume continues the same run from the same
+directory and base. Serve runs with `miniverse serve` while training so the
+user can watch them, and push a run to a private Dollhouse Robotics run on
+miniverse.bot (`miniverse push`) only on request.
 
 Log scalar metrics with explicit training steps and units throughout training.
-Flush at least every 30 seconds while training, and at checkpoint/shutdown
-boundaries, so monitoring can distinguish a live run from stalled telemetry.
-Keep local logs too. Record the resolved configuration, seeds, hardware,
-code/dependency revisions, dataset manifest and robot asset identity on the run.
+Metrics stream to the run's Rerun metric files as they are logged, so
+monitoring can distinguish a live run from stalled telemetry. Keep local logs
+too. Record the resolved configuration, seeds, hardware, code/dependency
+revisions, dataset manifest and robot asset identity in the run directory.
 
 | Stage | Required metric coverage | Checkpoint Miniverse |
 | --- | --- | --- |
@@ -796,10 +800,10 @@ unneeded world-model/optimizer data into an inference demonstration.
 Native resumable checkpoints remain required. Keep optimizer, replay, sampler,
 RNG, normalization and other training state in native storage; Miniverse
 inference models are not a replacement. Associate native checkpoint/export
-identities, step, Miniverse checkpoint ID and derived revision URL. Use stable
-idempotency keys, the SDK's durable spool and retries. Make failed metric or
-checkpoint uploads visible, retain them for retry and do not declare successful
-publication until Miniverse confirms a ready checkpoint revision.
+identities, step and the published `checkpoints/step-<N>/` directory in the
+publication ledger. Make failed publications visible, retain them for retry on
+resume and do not declare a checkpoint published until its `checkpoint.json`
+is written.
 
 Joint-target jitter is measured on physical position targets in rad/s, not on
 normalized actions. Report the total target rate and the rate after a 5 Hz
@@ -814,10 +818,11 @@ acceptance thresholds. The Miniverse controller reports the same total and
 fast target rates live.
 
 Validate native/export inference parity, then exercise the exact published
-checkpoint in Miniverse, including its task controls and representative
-rollouts. Videos and static previews may supplement this but do not replace
-the interactive checkpoint. Do not demonstrate different, stale or placeholder
-weights. Any recording attached as evidence must match the checkpoint revision.
+checkpoint in the served training view, including its task controls and
+representative rollouts. Videos and static previews may supplement this but do
+not replace the interactive checkpoint. Do not demonstrate different, stale or
+placeholder weights. Any recording attached as evidence must match the
+checkpoint.
 Preserve in-progress training episodes during all export/evaluation/recording
 side rollouts under the invariant above. Keep bundles and checkpoints private
 unless public sharing is separately authorized, and never commit credentials.
@@ -1254,7 +1259,7 @@ gpc source defines this task.
 | Evaluation | Success after 8 s: alive, not fallen and both heights within 0.05 m of target |
 | Budget | At most 2000 iterations (262 M transitions); stop earlier at plateau |
 | Stay in place (owner, 2026-11-10) | Added to the reward: `-1.0 * yaw_rate^2 - 2.0 * ‖v_xy‖^2`, world yaw rate (rad/s) and pelvis world planar velocity (m/s). The first run's checkpoint turned 25–48° while crouching from standing; evaluation reports heading change and drift from the reset pose |
-| Telemetry (owner, 2026-11-10) | The stay-in-place run trains without Miniverse while Miniverse is failing (`--no-miniverse`): local metrics, native checkpoints and checked exports only, no published checkpoints |
+| Telemetry (owner, 2026-11-10) | The stay-in-place run trains without Miniverse while Miniverse is failing (`--no-miniverse`): local metrics, native checkpoints and checked exports only, no published checkpoints. Superseded 2026-11-18: every run writes a local Miniverse run directory with `miniverse-sdk` 0.9, and `--no-miniverse`/`--offline` are removed |
 | Checkpoint in Git (owner, 2026-11-13) | The stay-in-place run's final policy checkpoint (iteration 1700) is committed with Git LFS at `models/crouch/crouch_stay_s2noadv_23000_policy_0001700.pt`; `.gitattributes` tracks `models/**/*.pt` with LFS. Other run outputs stay out of Git |
 
 Decision (owner, 2026-11-09, after run A learned a deep squat): relaunch

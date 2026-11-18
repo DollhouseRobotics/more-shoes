@@ -48,7 +48,7 @@ class Stage2Cfg:
   eval_steps: int = 500
   fall_height_m: float = 0.4  # generation failure: pelvis below this height
   log_interval: int = 1
-  flush_seconds: float = 20.0
+  flush_seconds: float = 20.0  # unused since miniverse-sdk 0.9; stored configs still name it
   seed: int = 1
   eval_seed: int = 12345
   quality_interval: int = 1000  # unconditional quality evaluation (stage2_quality); 0 disables
