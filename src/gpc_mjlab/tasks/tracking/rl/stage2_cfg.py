@@ -9,13 +9,13 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from gpc_mjlab.rl.prior import WIDTHS
+from gpc_mjlab.rl.prior import D_MODEL, FF_SIZE
 
 
 @dataclass
 class Stage2Cfg:
   # --- Spec: architecture -------------------------------------------------
-  d_model: int = 0  # 512 or 1024; required, no production width is selected yet
+  d_model: int = D_MODEL  # the only accepted width (feed-forward FF_SIZE)
   num_layers: int = 3
   num_heads: int = 8
   dropout: float = 0.1
@@ -67,8 +67,8 @@ class Stage2Cfg:
   export_workers: int = 16  # background export processes; one export takes ~4 min on 2 CPU threads
 
   def validate(self) -> None:
-    if self.d_model not in WIDTHS:
-      raise ValueError(f"set d_model to one of {sorted(WIDTHS)}; the width comparison is open")
+    if self.d_model != D_MODEL:
+      raise ValueError(f"the accepted Stage 2 prior has width {D_MODEL}")
     if (self.num_layers, self.num_heads) != (3, 8):
       raise ValueError("the accepted Stage 2 prior uses 3 layers and 8 heads")
     if self.temperature <= 0 or not 0 < self.top_p <= 1:
@@ -76,7 +76,7 @@ class Stage2Cfg:
 
   @property
   def ff_size(self) -> int:
-    return WIDTHS[self.d_model]
+    return FF_SIZE
 
   @classmethod
   def from_dict(cls, d: dict) -> Stage2Cfg:
@@ -86,4 +86,4 @@ class Stage2Cfg:
     return cls(**d)
 
   def to_dict(self) -> dict:
-    return asdict(self) | {"ff_size": WIDTHS.get(self.d_model)}
+    return asdict(self) | {"ff_size": FF_SIZE}

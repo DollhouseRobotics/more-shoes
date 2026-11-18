@@ -957,30 +957,20 @@ Use Robo-GPC's 16 FSQ scalars with 7 levels, packed into groups of 4, giving
 Retain the selected integer-code export and decoder division by 3. Do not
 substitute original GPC's 40 scalars, 9 levels, groups of 5, 6 layers or 4 heads.
 
-### Width comparison
+### Width
 
-Evaluate both transformer-width options below before selecting the prior's
-capacity.
+The prior uses model width 1024 and feed-forward width 4096 (128 dimensions
+per head with 8 heads), the original-GPC pair from GPC Table 10. Robo-GPC
+Appendix A.3 specifies 3 layers and 8 heads but does not specify model or
+feed-forward width.
 
 Accepted (owner, 2026-11-06): continue Stage 2 at width 1024 and cancel the
-width-512 run. Both full runs used the same teacher and corpus. This decision
-came before the matched-budget, generation-quality and deployment-latency
-comparison below, which remains undone.
+width-512 run. Both full runs used the same teacher and corpus.
 
-| Candidate | Model width | Feed-forward width | Dimensions per head with 8 heads |
-| --- | --- | --- | --- |
-| Smaller prior | 512 | 2048 | 64 |
-| Original-GPC widths | 1024 | 4096 | 128 |
-
-Compare the widths under the same Robo-GPC-style 3-layer, 8-head setup, with
-matched inputs, training data, update budget and evaluation seeds. Compare
-generated-motion quality and recovery, and measured inference latency on the
-intended deployment hardware. Do not select capacity on training loss alone.
-
-The 1024/4096 pair comes from original GPC Table 10; 512/2048 is our smaller
-candidate, not a published Robo-GPC setting. Both use a conventional 4x
-feed-forward expansion. Robo-GPC Appendix A.3 specifies 3 layers and 8 heads
-but does not specify model or feed-forward width.
+Accepted (owner, 2026-11-18): drop width 512 (feed-forward 2048), our smaller
+candidate, which was judged not useful, and remove it from the code. The
+matched-budget, generation-quality and deployment-latency width comparison
+this section used to require is withdrawn. Width-512 checkpoints no longer load.
 
 ### Prior observations
 
@@ -992,8 +982,7 @@ Previous action remains part of that single frame; do not add a separate
 sequence of past FSQ outputs. Encode the frame into the transformer's
 observation context using GPC-code's normalized-input MLP structure: linear
 to model width, GELU, then linear to model width. Its hidden and output widths
-are both 1024 for the larger candidate and 512 for the smaller candidate,
-preserving the source experiment's tie to model width.
+are both 1024, preserving the source experiment's tie to model width.
 
 This is our explicit single-frame decision following Robo-GPC's current-
 observation conditioning, not a claim that the paper specifies our Dollhouse
@@ -1100,8 +1089,9 @@ adaptations, not Robo-GPC or GPC-code settings.
 - Prior optimization uses TF32 matmuls; the frozen teacher, simulator-side
   calculations, evaluation and export stay FP32. Collection runs
   asynchronously, one rollout ahead of optimization.
-- The first full run uses width 512 and no finite iteration budget; only the
-  GPC launcher transition ceiling stops it. Width 1024 is still to be compared.
+- The first full run used width 512 and no finite iteration budget; only the
+  GPC launcher transition ceiling would have stopped it. Width 1024 replaced it
+  (see Width).
 - The latest-checkpoint interval is 200 iterations for that run instead of
   GPC-code's 10, because each exported checkpoint takes about four CPU
   minutes and a 70 MB upload. Numbered checkpoints stay at 1000.

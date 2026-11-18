@@ -23,11 +23,10 @@ an accepted Stage 1 teacher. Its commands, engineering choices and the required
 uncalibrated `consolidation_weight` are recorded in
 [docs/stage15-implementation.md](docs/stage15-implementation.md).
 Stage 2 prior training (expert collection from a frozen teacher, supervised
-token training for both candidate widths, held-out and closed-loop generation
+token training at width 1024, held-out and closed-loop generation
 evaluation, resume and Miniverse checkpoints with start-pose and sampler-seed
 controls) is implemented. It has been checked only mechanically, against a
-random smoke teacher. It has not been trained on an accepted Stage 1.5 teacher, and
-no width has been selected. See
+random smoke teacher. It has not been trained on an accepted Stage 1.5 teacher. See
 [docs/stage2-implementation.md](docs/stage2-implementation.md).
 
 ## Stage 1 quick start
@@ -62,7 +61,7 @@ switcher over held-out example references.
 - **Stage 2: generative prior.** Freeze the refined tracker and learn a
   proprioception-conditioned autoregressive distribution over grouped FSQ
   codes. Follow Robo-GPC, use pinned original-GPC code defaults for missing
-  settings, compare both selected transformer widths, and generate with
+  settings, use transformer width 1024, and generate with
   nucleus sampling at top-p 0.9 and temperature 1.0.
 
 Joystick RLFT (CoLA command adapters on the frozen Stage 2 prior) is

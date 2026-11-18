@@ -12,9 +12,9 @@ locally, checks native/ONNX parity and runs the bundle's controller in native
 MuJoCo. Nothing is written to the run's checkpoints or to Miniverse.
 
 Example:
-  gpc-evaluate-stage2 --motions data/motions --run-dir runs/stage2-w512 \\
+  gpc-evaluate-stage2 --motions data/motions --run-dir runs/stage2 \\
     --teacher runs/stage15/checkpoints/policy_0020000.pt \\
-    --report runs/stage2-w512/eval_report.json --export runs/stage2-w512/local_export
+    --report runs/stage2/eval_report.json --export runs/stage2/local_export
 """
 
 from __future__ import annotations

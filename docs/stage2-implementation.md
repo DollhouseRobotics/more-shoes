@@ -529,25 +529,22 @@ parity guard on every new plan) and rebuilt this run's plans; checkpoints
 14000, 16200 and 18000 then stood for 12 s from start 0. Earlier Miniverse
 viewings of Stage 2 checkpoints are not representative.
 
-## Launch commands (not yet run)
+## Launch commands
 
-Run on the GPU host at the commit that contains this file, after an accepted
-Stage 1.5 checkpoint exists. Use a matched pair for the width comparison:
-same teacher, corpus, seed, eval seed and iteration budget.
+Width 512 was removed on 2026-11-18 (spec, Width), and `--width` with it; every
+run is width 1024. The commands recorded above that pass `--width` ran on
+earlier commits. Run on the GPU host at the commit that contains this file:
 
 ```bash
 uv sync --extra cu130
 TEACHER=runs/<stage15-job>/checkpoints/policy_<N>.pt
-for W in 512 1024; do
-  uv run gpc-train-stage2 --motions data/motions --teacher $TEACHER \
-    --teacher-status stage1.5-accepted --width $W \
-    --run-dir runs/stage2-w$W --iterations <BUDGET>
-  uv run gpc-evaluate-stage2 --motions data/motions --run-dir runs/stage2-w$W \
-    --teacher $TEACHER --report runs/stage2-w$W/eval_report.json \
-    --export runs/stage2-w$W/local_export
-done
+uv run gpc-train-stage2 --motions data/motions --teacher $TEACHER \
+  --teacher-status stage1.5-accepted --run-dir runs/stage2 --iterations <BUDGET>
+uv run gpc-evaluate-stage2 --motions data/motions --run-dir runs/stage2 \
+  --teacher $TEACHER --report runs/stage2/eval_report.json \
+  --export runs/stage2/local_export
 uv run gpc-check-miniverse-stage2 BUNDLE@REVISION --starts 6 --seeds 2 \
-  --report runs/stage2-w512/check.json
+  --report runs/stage2/check.json
 ```
 
 Before that, a Stage 1 tracker can exercise the full pipeline on the GPU with
@@ -556,7 +553,7 @@ Before that, a Stage 1 tracker can exercise the full pipeline on the GPU with
 ## Not yet verified
 
 - Any learned-prior quality: held-out token loss, closed-loop generation,
-  recovery and the width comparison need an accepted Stage 1.5 teacher and
+  recovery need an accepted Stage 1.5 teacher and
   GPU runs at the specified 1024 environments and 1024-example minibatches.
 - CUDA execution, GPU throughput and memory, and CUDA resume (RNG states are
   moved to the CPU before restoring, as Stage 1 does since `af1e875`).
@@ -564,7 +561,6 @@ Before that, a Stage 1 tracker can exercise the full pipeline on the GPU with
 
 ## Remaining decisions
 
-- Finite quick-validation and full budgets and numeric acceptance gates. The
-  owner selected width 1024 (see the spec); the matched comparison and
-  deployment-hardware latency were not measured.
+- Finite quick-validation and full budgets and numeric acceptance gates.
+  Deployment-hardware latency at width 1024 was not measured.
 - Expert-collection corpus coverage, filtering and reset sampling.

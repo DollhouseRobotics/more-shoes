@@ -30,7 +30,7 @@ LEVELS = 2 * FSQ_HALF_LEVELS + 1  # 7
 GROUP = 4  # FSQ scalars per token
 NUM_TOKENS = FSQ_DIM // GROUP  # 4
 VOCAB = LEVELS**GROUP  # 2401
-WIDTHS = {512: 2048, 1024: 4096}  # model width -> feed-forward width (spec width comparison)
+D_MODEL, FF_SIZE = 1024, 4096  # model and feed-forward width (spec, original GPC Table 10)
 
 
 def codes_to_tokens(codes: torch.Tensor) -> torch.Tensor:
@@ -105,8 +105,8 @@ class CodePrior(nn.Module):
     norm_clamp: float = 5.0,
   ):
     super().__init__()
-    if d_model not in WIDTHS:
-      raise ValueError(f"d_model must be one of {sorted(WIDTHS)} (spec width comparison)")
+    if d_model != D_MODEL:
+      raise ValueError(f"the Stage 2 prior has width {D_MODEL}, not {d_model}")
     self.obs_norm = RunningObsNorm(obs_dim, norm_decay, norm_clamp)
     self.obs_encoder = nn.Sequential(
       nn.Linear(obs_dim, d_model), nn.GELU(), nn.Linear(d_model, d_model)
@@ -117,7 +117,7 @@ class CodePrior(nn.Module):
     layer = nn.TransformerEncoderLayer(
       d_model,
       num_heads,
-      WIDTHS[d_model],
+      FF_SIZE,
       dropout,
       activation="gelu",
       batch_first=True,
