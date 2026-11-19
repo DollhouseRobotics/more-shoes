@@ -1193,13 +1193,18 @@ adaptations, not Robo-GPC or GPC-code settings.
   generators. `stream_collect=false` restores the collector process, and run
   configurations written before this decision resume with it. Evidence is in
   [stage2-implementation.md](stage2-implementation.md) ("Stream collection").
-- Decision (owner, 2026-11-19): prior optimization keeps PyTorch's fused
-  attention kernel. Two faster attention options exist but are off by
-  default: a direct exact-FP32 4-position attention (`attention_math`) and
-  BF16 attention projections (`bf16_attention`). Each trained to the same
-  loss and held-out cross-entropy, 20–28 % faster per iteration, but with
-  more falls and less push recovery in the closed-loop quality evaluation
-  across three seeds and a replicated seed. No numerical cause was found.
+- Decision (owner, 2026-11-19, revised the same day): prior optimization
+  computes the 4-position attention directly in exact FP32
+  (`attention_math`, on by default) instead of PyTorch's fused attention
+  kernel. Evaluation, generation and export keep the plain FP32 layer. It
+  trains to the same loss and held-out cross-entropy about 20–27 % faster per
+  iteration. At 1000 iterations it had more falls than the fused kernel, so
+  the first decision kept the fused kernel; over paired 4000-iteration runs
+  the quality difference changed sign from checkpoint to checkpoint and
+  averaged about zero, and no numerical difference between the two paths was
+  found. Run configurations written before this decision resume with the
+  fused kernel. BF16 attention projections (`bf16_attention`) stay off: they
+  had worse closed-loop quality and were not rechecked over longer runs.
   Evidence is in [stage2-implementation.md](stage2-implementation.md) ("Attention options").
 - The first full run used width 512 and no finite iteration budget; only the
   GPC launcher transition ceiling would have stopped it. Width 1024 replaced it

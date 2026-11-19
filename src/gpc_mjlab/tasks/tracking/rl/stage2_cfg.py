@@ -60,9 +60,8 @@ class Stage2Cfg:
   compile_rewards: bool = True  # fuse the diagnostic-only real reward terms (torch.compile)
   tf32_prior: bool = True  # TF32 matmuls in prior optimization only; teacher, eval, export FP32
   bf16_linears: bool = True  # BF16 feed-forward, head and obs-encoder Linears in optimization only
-  # Faster attention in optimization; off because closed-loop quality was worse (implementation doc)
-  bf16_attention: bool = False  # BF16 attention input/output projections
-  attention_math: bool = False  # direct exact-FP32 4-position attention instead of the SDPA kernel
+  bf16_attention: bool = False  # BF16 attention projections; off: worse closed-loop quality
+  attention_math: bool = True  # direct exact-FP32 4-position attention instead of the SDPA kernel
   compile_prior: bool = True  # torch.compile the prior's training loss
   async_collect: bool = False  # collector process per rank runs ahead of optimization
   stream_collect: bool = True  # async collection on CUDA: trainer-process stream, not a process
@@ -90,6 +89,7 @@ class Stage2Cfg:
     d["example_clips"] = tuple(d["example_clips"])
     d.setdefault("bf16_linears", False)  # runs configured before BF16 became the default
     d.setdefault("stream_collect", False)  # runs configured before stream collection
+    d.setdefault("attention_math", False)  # runs configured before direct attention
     return cls(**d)
 
   def to_dict(self) -> dict:

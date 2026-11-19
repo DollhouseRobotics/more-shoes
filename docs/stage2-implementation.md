@@ -282,8 +282,9 @@ environments and 64 steps per iteration per GPU:
   differ by 0.38 (512) and 0.60 (1024) of one update's size; changing only the
   minibatch order gives 0.50 and 0.73. Since 2026-11-19 the feed-forward,
   head and observation-encoder Linears also train in BF16 (`bf16_linears`;
-  see "Speed experiments"). Faster attention options exist but are off
-  (`attention_math`, `bf16_attention`; see "Attention options").
+  see "Speed experiments"). Since 2026-11-19 attention is computed directly
+  in exact FP32 instead of the fused kernel (`attention_math`; see
+  "Attention options").
 - One export with parity and the native closed loop takes about four minutes
   on two CPU threads, hence the 16-worker export pool.
 
@@ -824,14 +825,16 @@ the MuJoCo Warp kernels add about 0.41 s on the GPU, and a collection step
 spends about 33 ms on the host with 47 host synchronizations, several of them
 inside MJLab.
 
-### Attention options (off by default)
+### Attention options
 
 `train_attention` (`stage2.py`) swaps each layer's `nn.MultiheadAttention`
 class for `TrainAttention`, which keeps the parameters, their initialization
 and state-dict keys. Eval mode is the plain FP32 layer, so evaluation,
 generation and export are unchanged (eval logits bitwise equal on the GPU).
-In training it offers two options, both off by default (owner, 2026-11-19;
-spec, Accepted throughput decisions):
+In training it offers two options (owner, 2026-11-19; spec, Accepted
+throughput decisions). `attention_math` is on by default since the
+4000-iteration runs below; `bf16_attention` is off, and run configurations
+written before the change resume with the fused kernel:
 
 - `attention_math`: compute the 4-position attention directly instead of
   `scaled_dot_product_attention`. Scores and the weighted sum are elementwise
@@ -848,7 +851,7 @@ committed class, one RTX 5090 per run, 1000 iterations, quality at 1000.
 | Variant | s/pass | Drift |
 | --- | --- | --- |
 | FP32 eager | 2.128 | reference |
-| Fused kernel (default) | 1.062 | 0.090 |
+| Fused kernel (previous default) | 1.062 | 0.090 |
 | Direct attention with matmuls (first version) | 0.777 | 0.101 |
 | `bf16_attention` | 0.926 | 0.101 |
 | Both (matmul version) | 0.648 | 0.099 |
@@ -873,7 +876,7 @@ free upright fall / 2.4 m/s push fall / 9.8 m/s push recovered rates. Speed
 compares only within seed 2, whose four runs had the same CPU type; the
 other seeds' runs were on different hosts.
 
-| Seed | Fused (default) | BF16 + matmul | Matmul (TF32) | Elementwise (exact FP32) |
+| Seed | Fused (previous default) | BF16 + matmul | Matmul (TF32) | Elementwise (exact FP32) |
 | --- | --- | --- | --- | --- |
 | 1 | 1.501 s, 2.661, 0.141 / 0.172 / 0.344 | 1.123 s, 2.576, 0.188 / 0.211 / 0.266 | 1.171 s, 2.611, 0.122 / 0.164 / 0.383 | 1.312 s, 2.573, 0.151 / 0.195 / 0.336 |
 | 2 | 1.527 s, 2.610, 0.151 / 0.172 / 0.326 | 1.098 s, 2.634, 0.229 / 0.302 / 0.240 | 1.184 s, 2.649, 0.206 / 0.273 / 0.255 | 1.110 s, 2.648, 0.174 / 0.201 / 0.331 |
@@ -912,8 +915,58 @@ identical weights and dropout 0.1:
   3.9e-2 per path).
 
 The two paths are therefore numerically and statistically the same as far as
-measured, yet the closed-loop results above favour the fused kernel. The cause
-is open.
+measured, yet the 1000-iteration results above favoured the fused kernel.
+
+**Compiled dropout probe.** The same comparison on the trainer's compiled
+loss (TF32, `bf16_linears`, dropout 0.1), on an RTX 5090 (Vast 61494813):
+both paths' attention matched the no-dropout output with relative bias
+1.68e-2, the sampling noise; mean variance was 1.0067e-2 (fused) and
+1.0074e-2 (elementwise), equal per position; masks drawn by consecutive calls
+and by two calls in one compiled graph were uncorrelated (−0.003 to +0.004).
+The mean gradients differed by 5.58e-2 relative against 5.57e-2 expected from
+noise, and no parameter's difference exceeded 1.09 times its noise.
+
+**4000-iteration runs.** To check whether the 1000-iteration gap holds with
+training length, one fused and one elementwise run per seed trained 4000
+iterations, `quality_seeds=8`, quality at 0, 1000, 2000, 3000 and 4000.
+Code `c9012a8` with the committed class and real teacher, torch 2.14.1,
+`--width 1024 --iterations 4000 --set async_collect=true env_groups=4
+stream_collect=true quality_seeds=8 seed=<seed> [attention_math=true]`, one
+RTX 5090 per run: fused seed 1 on Vast 61494813 (EPYC 9474F), elementwise
+seed 1 on 61497432 (EPYC 9655), fused seed 2 on 61494818 (Ryzen 7950X) and
+elementwise seed 2 on 61497435 (EPYC 7642). Training state was preserved at
+every evaluation of every run.
+
+Quality as free upright fall / 2.4 m/s push fall / 9.8 m/s push recovered
+(lower, lower, higher is better):
+
+| Iteration | Fused, seed 1 | Elementwise, seed 1 | Fused, seed 2 | Elementwise, seed 2 |
+| --- | --- | --- | --- | --- |
+| 1000 | 0.150 / 0.192 / 0.328 | 0.167 / 0.191 / 0.363 | 0.188 / 0.232 / 0.272 | 0.189 / 0.210 / 0.241 |
+| 2000 | 0.150 / 0.184 / 0.324 | 0.180 / 0.212 / 0.329 | 0.164 / 0.199 / 0.342 | 0.132 / 0.160 / 0.360 |
+| 3000 | 0.159 / 0.199 / 0.388 | 0.141 / 0.175 / 0.337 | 0.118 / 0.158 / 0.363 | 0.152 / 0.173 / 0.417 |
+| 4000 | 0.122 / 0.160 / 0.359 | 0.113 / 0.157 / 0.341 | 0.111 / 0.138 / 0.399 | 0.159 / 0.192 / 0.415 |
+
+The elementwise-minus-fused difference changed sign four times across the
+eight paired checkpoints; its mean was +0.009 free fall, +0.001 push fall and
++0.004 recovery. A single run moves as much between checkpoints (fused seed
+2's free fall went from 0.188 to 0.111). Training loss (100-iteration mean)
+at 4000 was 2.007 / 1.992 (seed 1, fused / elementwise) and 1.996 / 2.009
+(seed 2); held-out cross-entropy was 2.284 / 2.249 and 2.280 / 2.294.
+
+Wall s/iteration was 1.885 / 1.522 (seed 1) and 1.721 / 1.635 (seed 2); the
+CPUs differ within each pair, so the same-host seed-2 ratio above (1.527
+against 1.110 s) is the speed comparison. At matched wall clock the
+elementwise runs had the lower training loss (at 3000 s: 2.139 against 2.207
+and 2.168 against 2.186), and quality at matched wall clock (fused at 3000
+against elementwise at 4000) again split by seed.
+
+So no systematic quality difference is visible over longer training, and the
+1000-iteration gap, including the seed-3 replicates, is attributed to
+run-to-run noise in the closed-loop evaluation. A difference smaller than
+about 0.02 cannot be resolved with eight quality seeds at single checkpoints;
+averaging several late checkpoints or more quality seeds is needed for that.
+`attention_math` became the default on this evidence (owner, 2026-11-19).
 
 **Mechanics.** These were checked with the option on:
 
