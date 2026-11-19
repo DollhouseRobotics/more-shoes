@@ -173,14 +173,85 @@ class BF16Linear(torch.nn.Linear):
 
 def bf16_linears(prior: P.CodePrior) -> None:
   """Train the transformer feed-forward, output head and observation-encoder
-  Linears in BF16. Attention, LayerNorm, the residual stream, the token
-  embedding and the loss keep FP32/TF32: making every matmul BF16 diverged
-  (stage2-implementation.md). Swapping the class keeps parameters, their
+  Linears in BF16. LayerNorm, the residual stream, the token embedding and
+  the loss keep FP32/TF32 (attention has its own options, ``train_attention``):
+  BF16 autocast over the whole prior diverged (stage2-implementation.md).
+  Swapping the class keeps parameters, their
   initialization and state-dict keys."""
   layers = [m for layer in prior.transformer.layers for m in (layer.linear1, layer.linear2)]
   layers += [prior.head] + [m for m in prior.obs_encoder if isinstance(m, torch.nn.Linear)]
   for m in layers:
     m.__class__ = BF16Linear
+
+
+class TrainAttention(torch.nn.MultiheadAttention):
+  """The prior's self-attention with two training-time options; eval mode is
+  the plain FP32 layer, so evaluation, generation and export are unchanged.
+
+  ``proj_dtype`` BF16 runs the input and output projections in BF16.
+  ``math`` computes the 4-position softmax attention directly instead of
+  ``scaled_dot_product_attention``, whose fused FP32 kernel is built for long
+  sequences and dominated the optimizer pass. Scores, softmax, attention
+  dropout and the weighted sum stay exact FP32 either way, also under TF32.
+  Covers only the prior's use: batch-first self-attention without a key
+  padding mask."""
+
+  proj_dtype = torch.float32
+  math = False
+
+  def forward(
+    self,
+    query,
+    key,
+    value,
+    key_padding_mask=None,
+    need_weights=True,
+    attn_mask=None,
+    average_attn_weights=True,
+    is_causal=False,
+  ):
+    if not self.training:
+      return super().forward(
+        query,
+        key,
+        value,
+        key_padding_mask=key_padding_mask,
+        need_weights=need_weights,
+        attn_mask=attn_mask,
+        average_attn_weights=average_attn_weights,
+        is_causal=is_causal,
+      )
+    if key_padding_mask is not None or not (query is key is value) or not self.batch_first:
+      raise ValueError("TrainAttention covers batch-first self-attention without padding")
+    dt = self.proj_dtype
+    B, L, E = query.shape
+    h = self.num_heads
+    qkv = F.linear(query.to(dt), self.in_proj_weight.to(dt), self.in_proj_bias.to(dt)).float()
+    q, k, v = qkv.view(B, L, 3, h, E // h).permute(2, 0, 3, 1, 4)
+    if is_causal and attn_mask is None:
+      attn_mask = torch.triu(torch.full((L, L), float("-inf"), device=query.device), 1)
+    if self.math:
+      # Elementwise products, not matmuls: under the trainer's TF32 context a
+      # matmul here would run in TF32, unlike the fused kernel.
+      scores = (q.unsqueeze(-2) * k.unsqueeze(-3)).sum(-1) * (E // h) ** -0.5
+      if attn_mask is not None:
+        scores = scores + attn_mask
+      p = F.dropout(scores.softmax(-1), self.dropout)
+      o = (p.unsqueeze(-1) * v.unsqueeze(-3)).sum(-2)
+    else:
+      o = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=self.dropout)
+    o = o.transpose(1, 2).reshape(B, L, E)
+    w, b = self.out_proj.weight.to(dt), self.out_proj.bias.to(dt)
+    return F.linear(o.to(dt), w, b).float(), None
+
+
+def train_attention(prior: P.CodePrior, bf16: bool, math: bool) -> None:
+  """Apply ``TrainAttention`` to every transformer layer; parameters,
+  initialization and state-dict keys are unchanged."""
+  for layer in prior.transformer.layers:
+    layer.self_attn.__class__ = TrainAttention
+    layer.self_attn.proj_dtype = torch.bfloat16 if bf16 else torch.float32
+    layer.self_attn.math = math
 
 
 def dist_world() -> tuple[int, int]:
@@ -364,6 +435,8 @@ class Stage2Trainer:
     ).to(device)
     if cfg.bf16_linears and device.startswith("cuda"):
       bf16_linears(self.prior)
+    if (cfg.bf16_attention or cfg.attention_math) and device.startswith("cuda"):
+      train_attention(self.prior, cfg.bf16_attention, cfg.attention_math)
     # Data-parallel ranks average gradients (spec); the per-rank minibatch and
     # learning rate are unchanged. Observation statistics are synchronized
     # explicitly in ``RunningObsNorm.update``, so buffers are not broadcast.

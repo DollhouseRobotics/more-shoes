@@ -282,7 +282,8 @@ environments and 64 steps per iteration per GPU:
   differ by 0.38 (512) and 0.60 (1024) of one update's size; changing only the
   minibatch order gives 0.50 and 0.73. Since 2026-11-19 the feed-forward,
   head and observation-encoder Linears also train in BF16 (`bf16_linears`;
-  see "Speed experiments").
+  see "Speed experiments"). Faster attention options exist but are off
+  (`attention_math`, `bf16_attention`; see "Attention options").
 - One export with parity and the native closed loop takes about four minutes
   on two CPU threads, hence the 16-worker export pool.
 
@@ -802,6 +803,150 @@ The owner made stream collection the default on 2026-11-19 (spec, Accepted
 throughput decisions). Multi-GPU DDP with stream collection and runs longer
 than 320 iterations are untested. Run configurations stored before then
 resume with the collector process.
+
+### Where the optimizer pass goes
+
+A `torch.profiler` trace of one 64-minibatch pass with the GPU to itself
+(1 x RTX 5090, Vast 61377027, `c9012a8` with the BF16 and stream defaults)
+took 1.046 s:
+
+| Part | Time |
+| --- | --- |
+| FP32 memory-efficient attention kernels (`fmha_cutlassF` 145 ms, `fmha_cutlassB` 220 ms) | 365 ms |
+| TF32 attention input/output projections | about 234 ms |
+| BF16 feed-forward and head | about 230 ms |
+| AdamW and gradient clipping | about 65 ms |
+
+The attention arithmetic itself is a tiny fraction of the pass's FLOPs. The
+fused kernel is tiled for long sequences and wastes nearly all of its work on
+4 positions. Interleaved with stream collection the pass takes about 1.63 s:
+the MuJoCo Warp kernels add about 0.41 s on the GPU, and a collection step
+spends about 33 ms on the host with 47 host synchronizations, several of them
+inside MJLab.
+
+### Attention options (off by default)
+
+`train_attention` (`stage2.py`) swaps each layer's `nn.MultiheadAttention`
+class for `TrainAttention`, which keeps the parameters, their initialization
+and state-dict keys. Eval mode is the plain FP32 layer, so evaluation,
+generation and export are unchanged (eval logits bitwise equal on the GPU).
+In training it offers two options, both off by default (owner, 2026-11-19;
+spec, Accepted throughput decisions):
+
+- `attention_math`: compute the 4-position attention directly instead of
+  `scaled_dot_product_attention`. Scores and the weighted sum are elementwise
+  FP32 products, so the trainer's TF32 setting does not reach them.
+- `bf16_attention`: run the input and output projections in BF16 and return
+  FP32.
+
+All runs used `c9012a8` with the real teacher and code identical to the
+committed class, one RTX 5090 per run, 1000 iterations, quality at 1000.
+
+**Speed.** GPU-alone optimizer pass (64 minibatches, TF32, compiled loss,
+`bf16_linears`); drift is after 4 passes, as in "Partial BF16":
+
+| Variant | s/pass | Drift |
+| --- | --- | --- |
+| FP32 eager | 2.128 | reference |
+| Fused kernel (default) | 1.062 | 0.090 |
+| Direct attention with matmuls (first version) | 0.777 | 0.101 |
+| `bf16_attention` | 0.926 | 0.101 |
+| Both (matmul version) | 0.648 | 0.099 |
+| Both, with `torch.compile` max-autotune | 0.609 | 0.094 |
+| Fused kernel, different minibatch order | | 0.701 |
+
+A second host measured the fused kernel at 1.025 s, the matmul version at
+0.711 s and the elementwise `attention_math` at 0.658 s.
+
+**TF32 in the first version.** Its `Q·Kᵀ` and attention·V were matmuls,
+which the trainer's TF32 context reaches; the fused kernel keeps them FP32.
+Against FP64, with TF32 on (eager and compiled alike):
+
+| Attention core | Forward rel. error | Gradient rel. error |
+| --- | --- | --- |
+| Fused kernel | 2.9e-7 | 2.5e-6 |
+| Matmul version | 1.4e-7 | 2.9e-4 (6.0e-7 with TF32 off) |
+| Elementwise (committed) | 1.2e-7 | 5.5e-7 |
+
+**Quality, three seeds.** Wall s/iteration, held-out cross-entropy, and
+free upright fall / 2.4 m/s push fall / 9.8 m/s push recovered rates. Speed
+compares only within seed 2, whose four runs had the same CPU type; the
+other seeds' runs were on different hosts.
+
+| Seed | Fused (default) | BF16 + matmul | Matmul (TF32) | Elementwise (exact FP32) |
+| --- | --- | --- | --- | --- |
+| 1 | 1.501 s, 2.661, 0.141 / 0.172 / 0.344 | 1.123 s, 2.576, 0.188 / 0.211 / 0.266 | 1.171 s, 2.611, 0.122 / 0.164 / 0.383 | 1.312 s, 2.573, 0.151 / 0.195 / 0.336 |
+| 2 | 1.527 s, 2.610, 0.151 / 0.172 / 0.326 | 1.098 s, 2.634, 0.229 / 0.302 / 0.240 | 1.184 s, 2.649, 0.206 / 0.273 / 0.255 | 1.110 s, 2.648, 0.174 / 0.201 / 0.331 |
+| 3 | 1.647 s, 2.696, 0.198 / 0.237 / 0.346 | 1.307 s, 2.653, 0.242 / 0.333 / 0.271 | 1.317 s, 2.635, 0.279 / 0.323 / 0.143 | 1.097 s, 2.614, 0.240 / 0.336 / 0.221 |
+
+Training loss (100-iteration mean at 1000: 2.291 to 2.308) and the largest
+gradient norm (2.0 to 2.1) matched in every run.
+
+**Seed-3 replicates.** Same-seed runs are not bitwise reproducible (losses
+differ from iteration 5), so replicates measure run-to-run noise. Four runs
+on one 4 x RTX 5090 host (Vast 61483006), seed 3, `quality_seeds=8`:
+
+| Run | Wall s/iteration | Held-out CE | Free fall | 2.4 m/s fall | 9.8 m/s recovered |
+| --- | --- | --- | --- | --- | --- |
+| Fused, a | 1.832 | 2.671 | 0.188 | 0.209 | 0.355 |
+| Fused, b | 1.835 | 2.664 | 0.216 | 0.250 | 0.261 |
+| Elementwise, a | 1.478 | 2.621 | 0.271 | 0.322 | 0.242 |
+| Elementwise, b | 1.493 | 2.637 | 0.227 | 0.329 | 0.197 |
+
+The agreed rule was to adopt `attention_math` if the spread between the two
+fused runs was at least the gap between the two variants' means on each
+measure. The gaps were +0.047 free fall (spread 0.028), +0.096 push fall
+(0.041) and −0.089 recovery (0.094), so it failed on the fall rates. The fall
+rates were also higher than the fused kernel's in every seed above.
+
+**Dropout probe.** The remaining difference between the two exact paths is
+how attention dropout is drawn. On an RTX 5090 (Vast 61492975), FP32 with
+identical weights and dropout 0.1:
+
+- Over 400 samples of layer-0 attention, both paths' means matched the
+  no-dropout output within sampling noise, and the variance ratio
+  (elementwise / fused) was 1.0005 (0.999 to 1.0014 per position).
+- Over 96 full-prior samples, the mean losses were 7.95263 and 7.95249, and
+  the mean gradients differed by 5.5e-2 relative. Two independent means are
+  expected to differ by about 5.6e-2 at that sample count (half-split noise
+  3.9e-2 per path).
+
+The two paths are therefore numerically and statistically the same as far as
+measured, yet the closed-loop results above favour the fused kernel. The cause
+is open.
+
+**Mechanics.** These were checked with the option on:
+
+- The GPU probe passed: layer swap, eval logits bitwise equal, gradients FP32.
+- Training state was preserved at every evaluation of every run.
+- A resume from 1000 to 1020 kept the setting.
+- On `main` (`93bacef`), with a random 87-frame smoke teacher, the trainer
+  ran 60 iterations and resumed to 80.
+
+### Other speed ideas tried (2026-11-19)
+
+All on 1 x RTX 5090 per run at `c9012a8` with the real teacher, 1000
+iterations unless stated, compared with a default run on the same host.
+None was adopted, and the spec's recipe is unchanged.
+
+| Idea | Result |
+| --- | --- |
+| Collection in a background thread (needs TF32 off) | 1.33 s wall/iteration against 1.19 s for stream collection at 300 iterations: the pass gets faster but waits 0.48 s for collection |
+| Collection on a high-priority CUDA stream | 1.18 s, no change; with the thread, 1.29 s |
+| TF32 off with both attention options | 1.19 s, no change: almost no TF32 matmuls remain |
+| `torch.compile` max-autotune | 1.135 s against 1.185 s (4 %); not adopted |
+| Minibatch 2048 (LR 1.41e-4), 4096 (2e-4 or 4e-4), 3000–4000 iterations | Same wall time per iteration (each still processes 65,536 transitions); batch 1024 has the lowest loss at every matched wall clock; at equal data, held-out cross-entropy at 2000 was 2.454 (1024), 2.439 (2048), 2.454 (4096, √ LR) and 2.612 (4096, linear LR) |
+| 8 or 16 environment groups (default 4) | 1.414 and 1.408 s against 1.548 s wall (−9 %); held-out cross-entropy 2.657 and 2.628 against 2.693 and 2.638 (two seeds of 4 groups); quality mixed within noise. Measured before the attention defaults; would change the spec's environment groups |
+| LR 2e-4, 4e-4, 8e-4 with a 2000-step linear warm-up | Held-out cross-entropy 2.769, 2.964, 3.078 against 2.678 at 1e-4 |
+| Warm-up alone at 1e-4 | 2.666 against 2.690, no effect |
+| Dropout 0 | 1.488 s against 1.531 s wall (−3 %); held-out cross-entropy 2.661 against 2.690; free fall 0.214 against 0.128 |
+| Dropout 0 with LR 4e-4 and warm-up | Loss NaN at iteration 558 after normal training (gradient norm 1.6–3.0 just before) |
+
+A literature review of attention and architecture options for this shape is in
+[this artifact](https://ampcode.com/artifacts/stage-2-prior-ranked-speed-and-efficiency-candidates-for-one-928cfe64-3b64-4d36-80fd-827094715606).
+Its untested candidates include grouped-query attention, a parallel
+attention+feed-forward block and a depth-transformer split; each changes the
+accepted architecture.
 
 ## Launch commands
 

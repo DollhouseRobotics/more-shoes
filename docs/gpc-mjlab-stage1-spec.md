@@ -1179,7 +1179,8 @@ adaptations, not Robo-GPC or GPC-code settings.
   asynchronously, one rollout ahead of optimization.
 - Decision (owner, 2026-11-19): prior optimization also runs the transformer
   feed-forward Linears, the output head and the observation-encoder Linears
-  in BF16 (`bf16_linears`, on by default). Attention, LayerNorm, the residual
+  in BF16 (`bf16_linears`, on by default). Attention (see the attention
+  decision below), LayerNorm, the residual
   stream, the token embedding and the loss stay FP32/TF32. Weights, optimizer
   state, checkpoints, evaluation, generation and export stay FP32. BF16
   autocast over the whole prior diverged and is not used. Run configurations
@@ -1192,6 +1193,14 @@ adaptations, not Robo-GPC or GPC-code settings.
   generators. `stream_collect=false` restores the collector process, and run
   configurations written before this decision resume with it. Evidence is in
   [stage2-implementation.md](stage2-implementation.md) ("Stream collection").
+- Decision (owner, 2026-11-19): prior optimization keeps PyTorch's fused
+  attention kernel. Two faster attention options exist but are off by
+  default: a direct exact-FP32 4-position attention (`attention_math`) and
+  BF16 attention projections (`bf16_attention`). Each trained to the same
+  loss and held-out cross-entropy, 20–28 % faster per iteration, but with
+  more falls and less push recovery in the closed-loop quality evaluation
+  across three seeds and a replicated seed. No numerical cause was found.
+  Evidence is in [stage2-implementation.md](stage2-implementation.md) ("Attention options").
 - The first full run used width 512 and no finite iteration budget; only the
   GPC launcher transition ceiling would have stopped it. Width 1024 replaced it
   (see Width).
