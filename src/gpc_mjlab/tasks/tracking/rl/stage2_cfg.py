@@ -62,6 +62,7 @@ class Stage2Cfg:
   bf16_linears: bool = True  # BF16 feed-forward, head and obs-encoder Linears in optimization only
   compile_prior: bool = True  # torch.compile the prior's training loss
   async_collect: bool = False  # collector process per rank runs ahead of optimization
+  stream_collect: bool = False  # async collection in the trainer process on its own CUDA stream
   prefetch: int = 2  # rollout buffers per rank and env group (async collection)
   env_groups: int = 1  # >1: simulate G x num_envs envs, one group per iteration (see stage2_async)
   async_eval: bool = True  # evaluate weight snapshots in a separate process (async collection)
@@ -74,6 +75,8 @@ class Stage2Cfg:
       raise ValueError("the accepted Stage 2 prior uses 3 layers and 8 heads")
     if self.temperature <= 0 or not 0 < self.top_p <= 1:
       raise ValueError("invalid nucleus settings")
+    if self.stream_collect and not self.async_collect:
+      raise ValueError("stream_collect needs async_collect")
 
   @property
   def ff_size(self) -> int:

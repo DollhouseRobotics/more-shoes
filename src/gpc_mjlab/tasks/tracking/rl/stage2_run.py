@@ -35,6 +35,7 @@ from gpc_mjlab.tasks.tracking.rl.stage2_async import (
   CTX,
   AsyncCollection,
   AsyncEvaluator,
+  StreamCollection,
   export_worker_init,
 )
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
@@ -182,7 +183,7 @@ class Stage2Run:
     check_teacher_status(teacher_status, self.trainer.teacher_info)
     self.teacher_status = teacher_status
     self.start_names = list(cfg.example_clips) or E.select_examples(self.motions)
-    self.collection: AsyncCollection | None = None
+    self.collection: AsyncCollection | StreamCollection | None = None
     self.evaluator: AsyncEvaluator | None = None
     self.exporter: ProcessPoolExecutor | None = None
     self.exports: list[Future] = []
@@ -352,7 +353,8 @@ class Stage2Run:
     if not self.async_mode:
       return
     state = init_states[self.rank][0] if init_states else None
-    self.collection = AsyncCollection(self.trainer, self.motions, self.teacher_path, state)
+    kind = StreamCollection if cfg.stream_collect else AsyncCollection
+    self.collection = kind(self.trainer, self.motions, self.teacher_path, state)
     if self.main and cfg.async_eval:
       self.evaluator = AsyncEvaluator(cfg, self.motions, self.teacher_path, self.device)
     if self.main and cfg.export_workers > 0:
@@ -402,7 +404,11 @@ class Stage2Run:
           slot, bufs, result, n = self.collection.next()
           wait_s = time.perf_counter() - w0
           t.record_collection(result, n)
-          t.train_iteration(bufs, wait_s)
+          if isinstance(self.collection, StreamCollection):
+            with torch.cuda.stream(self.collection.stream):
+              t.train_iteration(bufs, wait_s, self.collection.between)
+          else:
+            t.train_iteration(bufs, wait_s)
           self.collection.done(slot)
         else:
           t.train_iteration()

@@ -227,13 +227,22 @@ class Collector:
     )
     self.transitions = 0
 
-  @torch.no_grad()
   def collect(self, obs: torch.Tensor, tokens: torch.Tensor, codes_out: torch.Tensor) -> dict:
     """Fill (T, n, 87) frames, (T, n, 4) tokens and (T, n, 16) codes in place.
 
     Diagnostics accumulate on the device and are read back once per rollout,
     so the collection loop never waits for the GPU.
     """
+    steps = self.collect_steps(obs, tokens, codes_out)
+    while True:
+      try:
+        next(steps)
+      except StopIteration as done:
+        return done.value
+
+  @torch.no_grad()
+  def collect_steps(self, obs: torch.Tensor, tokens: torch.Tensor, codes_out: torch.Tensor):
+    """``collect`` one environment step per ``next``; returns its diagnostics."""
     cfg, env = self.cfg, self.env
     T = obs.shape[0]
     sums: dict[str, torch.Tensor] = {}
@@ -279,6 +288,7 @@ class Collector:
       if ep:
         ep_len.append(ep["length"] / POLICY_HZ)
         ep_ret.append(ep["normalized"])
+      yield
     self.transitions += T * self.num_envs
     keys = list(sums)
     values = torch.stack([sums[k] for k in keys] + list(ends)).tolist()
@@ -445,9 +455,10 @@ class Stage2Trainer:
       acc = (logits.argmax(-1) == y).float().mean(0)
     return loss, ce, acc
 
-  def optimize(self, obs: torch.Tensor, tokens: torch.Tensor) -> None:
+  def optimize(self, obs: torch.Tensor, tokens: torch.Tensor, between=None) -> None:
     """One shuffled pass. Per-minibatch diagnostics stay on the device and are
-    read back once per pass; the optimization itself is unchanged."""
+    read back once per pass; the optimization itself is unchanged. ``between``
+    runs on the host after each minibatch is queued (overlapped collection)."""
     cfg = self.cfg
     x, y = obs.reshape(-1, O.OBS_DIM), tokens.reshape(-1, P.NUM_TOKENS)
     before = torch.cat([p.detach().flatten() for p in self.prior.parameters()])
@@ -464,6 +475,8 @@ class Stage2Trainer:
           gn = torch.nn.utils.clip_grad_norm_(self.prior.parameters(), cfg.grad_clip_norm)
           self.opt.step()
           rows.append(torch.cat((torch.stack((loss.detach(), ce, ce.exp(), acc.mean(), gn)), acc)))
+          if between is not None:
+            between()
     self.prior.eval()
     after = torch.cat([p.detach().flatten() for p in self.prior.parameters()])
     names = ["prior/loss", "prior/cross_entropy", "prior/perplexity", "prior/accuracy"]
@@ -491,13 +504,13 @@ class Stage2Trainer:
       }
     )
 
-  def train_iteration(self, rollout=None, wait_s: float = 0.0) -> None:
-    """One iteration on ``rollout`` (from collector processes) or on a fresh
+  def train_iteration(self, rollout=None, wait_s: float = 0.0, between=None) -> None:
+    """One iteration on ``rollout`` (from a collector) or on a fresh
     in-process collection when ``rollout`` is None."""
     t0 = time.perf_counter()
     obs, tokens, codes = self.collect() if rollout is None else rollout
     t1 = time.perf_counter()
-    self.optimize(obs, tokens)
+    self.optimize(obs, tokens, between)
     t2 = time.perf_counter()
     self.iteration += 1
     n = obs.shape[0] * obs.shape[1]

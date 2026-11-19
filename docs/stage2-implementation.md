@@ -741,6 +741,64 @@ disabled as above. The diff was applied unchanged to two revisions.
   commits `cf35fc7` to `b3a3039` change telemetry and reference offsets, not
   the prior's optimization.
 
+### Stream collection (opt-in)
+
+`--set async_collect=true stream_collect=true` replaces the collector
+process with `StreamCollection` (`stage2_async.py`), which works like this:
+
+- The collector runs in the trainer process and keeps the legacy default
+  stream, which MJLab's Warp stream already synchronizes with.
+- Optimization runs on a non-blocking stream.
+- After every third minibatch is queued, the host queues one collection
+  step. That is 21 steps per pass, against the 65 calls per 4 passes the
+  collector needs.
+- CUDA events order the rollout buffers instead of IPC queues.
+- Collection steps run with TF32 off. The flag is read when each matmul
+  is launched, and one host thread launches both workloads, so the frozen
+  teacher stays FP32.
+- The collector shares the trainer's random generators, so runs are
+  statistically equivalent to process mode but not identical.
+- Without MPS, kernels from both workloads overlap in one CUDA context.
+
+It ran on the same 1 x 5090 host (Vast 61360000) at `c9012a8` with the BF16
+default and the real teacher, 300 iterations then a resume to 320, against
+the process-mode BF16 run above:
+
+| | Stream | Collector process |
+| --- | --- | --- |
+| Wall time, iterations 100 to 300 | 298.9 s (1.49 s/iteration) | 334.4 s (1.67 s/iteration) |
+| Wall time, iterations 1 to 300 | 539 s | 585 s |
+| Iterations waiting for the collector (51 to 300) | 0 | 62, about 0.73 s each |
+| Training loss, means of iterations 1-100 / 101-200 / 201-300 | 3.549 / 2.806 / 2.628 | 3.554 / 2.822 / 2.632 |
+| Held-out cross-entropy at 300 | 3.079 | 3.047 |
+
+The cross-entropy difference is within the 0.057 spread between the two
+TF32 seeds in the partial-BF16 comparison.
+
+In process mode, time-slicing between the two CUDA contexts leaves the
+collector unable to finish one 64-step, 4096-environment rollout within
+four passes, so every fourth iteration waits.
+
+A scratch benchmark measured the parts in isolation:
+
+- An optimization pass on the side stream takes 1.07 s with nothing else
+  running.
+- A rollout alone takes 1.93 s, all of it on the host: each step blocks on
+  the GPU 47 times.
+- Interleaved passes take 1.50 to 1.55 s.
+
+Other checks:
+
+- A scratch assertion confirmed that TF32 was off at every teacher call in
+  all 80 rollouts.
+- Training state was preserved at 0, 200, 300 and 320.
+- The resume worked.
+- On `main` (`757cced`) with the random smoke teacher, stream mode took 1.61
+  s per wall iteration against 1.79 s, and resumed at 60.
+
+Multi-GPU DDP with stream collection and runs longer than 320 iterations are
+untested, so process mode remains the default.
+
 ## Launch commands
 
 Width 512 was removed on 2026-11-18 (spec, Width), and `--width` with it; every
