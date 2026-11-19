@@ -353,7 +353,8 @@ class Stage2Run:
     if not self.async_mode:
       return
     state = init_states[self.rank][0] if init_states else None
-    kind = StreamCollection if cfg.stream_collect else AsyncCollection
+    stream = cfg.stream_collect and self.device.startswith("cuda")
+    kind = StreamCollection if stream else AsyncCollection
     self.collection = kind(self.trainer, self.motions, self.teacher_path, state)
     if self.main and cfg.async_eval:
       self.evaluator = AsyncEvaluator(cfg, self.motions, self.teacher_path, self.device)

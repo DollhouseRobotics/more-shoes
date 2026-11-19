@@ -741,10 +741,12 @@ disabled as above. The diff was applied unchanged to two revisions.
   commits `cf35fc7` to `b3a3039` change telemetry and reference offsets, not
   the prior's optimization.
 
-### Stream collection (opt-in)
+### Stream collection (default since 2026-11-19)
 
-`--set async_collect=true stream_collect=true` replaces the collector
-process with `StreamCollection` (`stage2_async.py`), which works like this:
+With `async_collect=true` on CUDA, `stream_collect` (on by default;
+`stream_collect=false` restores the collector process) replaces the
+collector process with `StreamCollection` (`stage2_async.py`), which works
+like this:
 
 - The collector runs in the trainer process and keeps the legacy default
   stream, which MJLab's Warp stream already synchronizes with.
@@ -796,8 +798,10 @@ Other checks:
 - On `main` (`757cced`) with the random smoke teacher, stream mode took 1.61
   s per wall iteration against 1.79 s, and resumed at 60.
 
-Multi-GPU DDP with stream collection and runs longer than 320 iterations are
-untested, so process mode remains the default.
+The owner made stream collection the default on 2026-11-19 (spec, Accepted
+throughput decisions). Multi-GPU DDP with stream collection and runs longer
+than 320 iterations are untested. Run configurations stored before then
+resume with the collector process.
 
 ## Launch commands
 

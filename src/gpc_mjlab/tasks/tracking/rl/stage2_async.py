@@ -151,7 +151,8 @@ class AsyncCollection:
 
 
 class StreamCollection:
-  """``AsyncCollection`` without a collector process (``stream_collect``).
+  """``AsyncCollection`` without a collector process (``stream_collect``, the
+  default for async collection on CUDA).
 
   The collector lives in the trainer process and keeps the legacy default CUDA
   stream, which MJLab's Warp stream implicitly synchronizes with. Optimization

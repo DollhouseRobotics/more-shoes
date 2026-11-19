@@ -1185,6 +1185,13 @@ adaptations, not Robo-GPC or GPC-code settings.
   autocast over the whole prior diverged and is not used. Run configurations
   written before this decision resume without BF16. Evidence is in
   [stage2-implementation.md](stage2-implementation.md) ("Speed experiments").
+- Decision (owner, 2026-11-19): asynchronous collection on CUDA runs in the
+  trainer process on its own CUDA stream (`stream_collect`, on by default)
+  instead of a collector process. Collection stays FP32, one rollout ahead
+  and unchanged in distribution; the collector shares the trainer's random
+  generators. `stream_collect=false` restores the collector process, and run
+  configurations written before this decision resume with it. Evidence is in
+  [stage2-implementation.md](stage2-implementation.md) ("Stream collection").
 - The first full run used width 512 and no finite iteration budget; only the
   GPC launcher transition ceiling would have stopped it. Width 1024 replaced it
   (see Width).
