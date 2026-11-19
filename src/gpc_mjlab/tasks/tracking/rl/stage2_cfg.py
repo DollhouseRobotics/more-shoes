@@ -55,10 +55,11 @@ class Stage2Cfg:
   quality_seeds: int = 2  # seeds 0..n-1, same starts and push directions at every checkpoint
   example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse start poses
   demo_seeds: int = 8  # Miniverse sampler-seed choices
-  # --- Choices: throughput (no effect on the recipe's data or updates) ------
+  # --- Choices: throughput (recipe unchanged; TF32/BF16 change only rounding) -
   cuda_graphs: bool = True  # bitwise-equal CUDA-graph replay of per-step env calculations
   compile_rewards: bool = True  # fuse the diagnostic-only real reward terms (torch.compile)
   tf32_prior: bool = True  # TF32 matmuls in prior optimization only; teacher, eval, export FP32
+  bf16_linears: bool = True  # BF16 feed-forward, head and obs-encoder Linears in optimization only
   compile_prior: bool = True  # torch.compile the prior's training loss
   async_collect: bool = False  # collector process per rank runs ahead of optimization
   prefetch: int = 2  # rollout buffers per rank and env group (async collection)
@@ -83,6 +84,7 @@ class Stage2Cfg:
     d = {k: v for k, v in d.items() if k != "ff_size"}
     d["betas"] = tuple(d["betas"])
     d["example_clips"] = tuple(d["example_clips"])
+    d.setdefault("bf16_linears", False)  # runs configured before BF16 became the default
     return cls(**d)
 
   def to_dict(self) -> dict:

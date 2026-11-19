@@ -280,7 +280,9 @@ environments and 64 steps per iteration per GPU:
   observation statistics are all-reduced so every rank keeps the same ones.
   Against FP32 eager on identical data and minibatch order, the final weights
   differ by 0.38 (512) and 0.60 (1024) of one update's size; changing only the
-  minibatch order gives 0.50 and 0.73.
+  minibatch order gives 0.50 and 0.73. Since 2026-11-19 the feed-forward,
+  head and observation-encoder Linears also train in BF16 (`bf16_linears`;
+  see "Speed experiments").
 - One export with parity and the native closed loop takes about four minutes
   on two CPU threads, hence the 16-worker export pool.
 
@@ -528,6 +530,216 @@ on 2026-11-07 (TensorRT 10.16, TF32 off for fp32 contracts, an ONNX Runtime
 parity guard on every new plan) and rebuilt this run's plans; checkpoints
 14000, 16200 and 18000 then stood for 12 s from start 0. Earlier Miniverse
 viewings of Stage 2 checkpoints are not representative.
+
+## Speed experiments (2026-11-18 to 2026-11-19)
+
+The owner asked where Stage 2 time goes and whether more GPUs, other
+interconnects, other precisions or tinygrad speed it up. Every run below
+uses the accepted recipe at width 1024 with `async_collect=true`,
+`env_groups=4`, `latest_interval=200` and seed 1, and these inputs:
+
+- Teacher: the Stage 1.5 checkpoint 3000 tracker extracted from
+  `models/stage2/stage2_w1024_noadv_policy_0023000.pt`, sha256
+  `34fe52e0…7d06`, tracker digest `1c19ed013153ff92`, equal to the digest
+  the original teacher recorded.
+- Corpus: the four datasets without bones-advanced, qpos `a76fc357…`, qvel
+  `90d34047…`, clips `ac56b2b4…`.
+- Code: `c9012a8`, the code of the committed checkpoint's run. That teacher
+  has the 90-scalar sensor frame, which `00856e9` removed (spec,
+  Observations), so these runs cannot use later code. Apart from the prior's
+  three fewer inputs, the model and the optimization are the same on `main`.
+
+The Miniverse training API returned 404 at the time, so a host-only scratch
+patch disabled run creation, metric upload, export and publication. Training,
+evaluation, quality evaluation, `metrics.jsonl`, `preservation.jsonl` and
+native checkpoints were unchanged. The benchmark patches were scratch code and
+are not committed. The records are kept outside Git.
+
+### One GPU against four
+
+The single-GPU run used `c9012a8` on one RTX 5090 for 4000 iterations
+(2.25 h). The four-GPU numbers are from `stage2-w1024-noadv` (Vast 59505105,
+4 x RTX 5090 without P2P, same code, the original teacher), the run that
+produced the committed checkpoint.
+
+| | 1 x 5090 | 4 x 5090 DDP |
+| --- | --- | --- |
+| Median s/iteration (optimization) | 1.77 (1.77) | 2.94 (2.94) |
+| Average wall s/iteration, with evaluations | 2.03 | 3.12 |
+| Transitions/s | 32,300 | 84,100 |
+
+Both are optimizer-bound. Collector wait is under 1 ms. On four GPUs every
+step waits for a 176 MB gradient all-reduce, so the step time grows by
+two thirds.
+
+| 100-iteration training loss | 1 GPU | 4 GPUs, same wall clock | 4 GPUs, same transitions |
+| --- | --- | --- | --- |
+| 0.56 h, 66 M transitions | 2.294 | 2.205 (it 683) | 2.491 (it 250) |
+| 1.13 h, 131 M | 2.152 | 2.033 (it 1382) | 2.266 (it 500) |
+| 1.69 h, 197 M | 2.065 | 1.947 (it 2066) | 2.171 (it 750) |
+| 2.25 h, 262 M | 2.007 | 1.886 (it 2762) | 2.095 (it 1000) |
+
+Four GPUs reach a given loss about 40 % sooner at four times the hourly
+price, so each unit of loss costs about twice as much. The four-GPU run
+stayed ahead of one GPU at equal wall clock but behind it at equal
+transitions. Unconditional quality, which the spec uses to judge a prior,
+was equivalent. One GPU at 4000 falls within the range of the four-GPU run,
+whose quality was flat from about 4000 to 23000 (Result above):
+
+| Quality | 1 GPU, it 4000 | 4 GPUs, it 4000 | 4 GPUs, it 23000 |
+| --- | --- | --- | --- |
+| Free upright fall/stuck rate | 0.159 | 0.122 | 0.143 |
+| 2.4 m/s push fall/stuck rate | 0.208 | 0.180 | 0.174 |
+| 9.8 m/s push recovered rate | 0.391 | 0.445 | 0.370 |
+| Free upright 10 s root APD | 0.633 m | 0.625 m | 0.855 m |
+| Free normalized jerk median | 54.9 | 54.4 | 53.6 |
+
+Recommendation, not an accepted decision: train each prior on its own
+1 x 5090 and stop at about 4000 single-GPU iterations, then judge it by
+quality. Finite budgets remain open in the spec.
+
+### Interconnect
+
+- A Minnesota 4 x 5090 offered as P2P-capable had no P2P (`nvidia-smi topo
+  -p2p r`: not supported). A 176 MB all-reduce took 55 ms (4.8 GB/s bus
+  bandwidth), with or without `NCCL_P2P_DISABLE=1`.
+- 4 x A100 SXM4 40 GB with NVLink (NV12, Vast 61318182):
+
+  | Setup | Median s/iteration |
+  | --- | --- |
+  | 1 x A100 | 2.98 |
+  | 4-GPU DDP over NVLink | 4.02 |
+  | 4-GPU DDP, `NCCL_P2P_DISABLE=1` | 8.92 |
+  | Four independent one-GPU runs at once | 2.73 to 3.00 each |
+
+NVLink only shrinks the DDP penalty. Per GPU, DDP never beat independent
+single-GPU jobs on either box, and an A100 is slower than a 5090 here.
+
+### Single-GPU options
+
+Measured on one RTX 5090 (Vast 61340002, EPYC 9755, driver 610.57) with
+in-training evaluations off.
+
+| Variant | Wall s/iteration | Outcome |
+| --- | --- | --- |
+| TF32 base | 1.876 | |
+| Whole update captured in one CUDA graph | 1.863 | Under 1 %; not adopted |
+| Reset `set_const` skipped (upper bound only; wrong physics) | 1.722 | Not usable |
+| CUDA MPS, collector and trainer sharing the GPU | 1.683 | Illegal memory access at iteration 344, as in the MPS fault investigation above |
+| BF16 autocast over the whole prior | 1.204 | Diverged: the gradient norm climbed from about iteration 100, and the loss was 5.03 at 200 |
+| Whole-prior BF16 plus the CUDA graph | – | NaN |
+
+With the GPU to itself, one 64-minibatch pass took 2.03 s in FP32 eager,
+1.315 s in TF32 and 0.70 s in whole-prior BF16.
+
+tinygrad was tried as the optimization backend on branch `stage2-tinygrad`
+(`0dbbce5`, not merged). It matched PyTorch's training (300-iteration loss
+2.555 against 2.505, held-out cross-entropy 3.066 against 3.056) but took
+2.33 s per iteration against PyTorch's 1.77 s on the same host. Its matmul
+kernels were the gap. That branch's copy of this file has the details.
+
+### Partial BF16 (adopted)
+
+Two variants keep attention, LayerNorm, the residual stream, the token
+embedding and the loss in FP32/TF32:
+
+- FFN: only the six transformer feed-forward Linears in BF16.
+- FFN+head: those, plus the output head and the two observation-encoder
+  Linears (nine layers).
+
+They ran on Vast 61350474 (4 x RTX 5090, driver 595.58) at `c9012a8`, with a
+scratch patch whose layer change is identical to the committed
+`bf16_linears`. The test was four 1000-iteration runs side by side, one per
+GPU: TF32, FFN, FFN+head, and TF32 with seed 2 for run-to-run noise. Quality
+was evaluated at 1000.
+
+| GPU-alone pass | s/pass | Drift after 4 passes |
+| --- | --- | --- |
+| FP32 eager | 1.852 | reference |
+| TF32 | 1.283 | 0.064 |
+| FFN | 1.049 | 0.071 |
+| FFN+head | 1.030 | 0.066 |
+| TF32, different minibatch order | | 0.704 |
+
+Drift is the weight distance from FP32 eager after four identical passes, in
+units of FP32 eager's own weight change.
+
+| 1000-iteration runs | TF32 | TF32 seed 2 | FFN | FFN+head |
+| --- | --- | --- | --- | --- |
+| Median s/iteration | 1.740 | 1.728 | 1.419 | 1.401 |
+| Average wall s/iteration | 1.977 | 1.987 | 1.718 | 1.706 |
+| Transitions/s | 33,155 | 32,979 | 38,149 | 38,409 |
+| Training loss, iterations 901 to 1000 | 2.295 | 2.295 | 2.295 | 2.294 |
+| Largest gradient norm, iterations 901 to 1000 | 2.0 | 2.0 | 2.0 | 2.0 |
+| Held-out cross-entropy at 1000 | 2.626 | 2.683 | 2.628 | 2.611 |
+| Free upright fall/stuck rate | 0.164 | 0.172 | 0.214 | 0.156 |
+| 2.4 m/s push fall/stuck rate | 0.174 | 0.180 | 0.255 | 0.154 |
+| 9.8 m/s push recovered rate | 0.318 | 0.318 | 0.253 | 0.336 |
+| Free upright 10 s root APD | 0.658 m | 0.604 m | 0.774 m | 0.626 m |
+| Free normalized jerk median | 57.0 | 55.9 | 57.2 | 56.8 |
+
+The runs shared one host's CPUs, so compare the speed rows with each other.
+Neither BF16 variant shows the whole-prior variant's gradient-norm growth.
+The 100-iteration loss means ending at 100, 200, 400, 600, 800 and 1000
+stay within 0.002 of TF32. FFN+head is
+inside the TF32 range on every quality measure. FFN alone scored worse on
+quality despite equal loss and cross-entropy. That is one evaluation of one
+seed, likely noise, but it is not ruled out. The owner made FFN+head the
+default on 2026-11-19 (spec, Accepted throughput decisions).
+
+### Validation of the committed `bf16_linears`
+
+Host: Vast 61360000 (1 x RTX 5090, EPYC 9755, driver 610.57), Miniverse
+disabled as above. The diff was applied unchanged to two revisions.
+
+- **Layer probe.** These were checked on the GPU against a plain prior:
+  - The swap converts exactly the nine intended layers, with the same
+    initialization and state-dict keys.
+  - Eval-mode logits are bitwise equal.
+  - Train-mode logits differ from FP32 by 3.2e-3 relative and equal a
+    hand-written BF16 reference exactly.
+  - Gradients and parameters stay FP32.
+  - `Stage2Cfg()` has `bf16_linears=True`, and a pre-BF16 `config.json`
+    loads with `False`.
+- **`c9012a8` with the real teacher.** The runs used
+  `torchrun --nproc-per-node 1 -m gpc_mjlab.scripts.train_stage2 --width 1024
+  --teacher-status stage1.5-candidate --iterations 300 --set
+  async_collect=true env_groups=4 latest_interval=200`, plus
+  `bf16_linears=false` for the control:
+
+  | 300 iterations, seed 1 | BF16 (default) | TF32 control |
+  | --- | --- | --- |
+  | Median s/iteration (optimization) | 1.444 (1.427) | 1.805 (1.792) |
+  | Training loss, means of iterations 1-100 / 101-200 / 201-300 | 3.554 / 2.822 / 2.632 | 3.555 / 2.823 / 2.630 |
+  | Held-out cross-entropy at 200 / 300 | 3.185 / 3.047 | 3.192 / 3.047 |
+  | Largest gradient norm | 3.65 | 3.67 |
+
+  The 1000-iteration FFN+head run gave 3.556 / 2.822 / 2.633 over the same
+  windows, matching the committed version. Rerunning the BF16 command with
+  `--iterations 320` resumed at 300 with `bf16_linears=true` from the stored
+  config and reached 320.
+
+  The loss rose to 3.05–3.12 for the first four iterations after the
+  resume, then returned to 2.53. Resume restarts every simulator episode, so
+  that first collection holds only episode starts; this is not a BF16
+  effect.
+
+  Training state was preserved at 0, 200, 300 and 320. `gpc-evaluate-stage2
+  --export` passed:
+  - 0 token mismatches in 32 parity samples;
+  - closed loop of 4242 steps with 0 token mismatches;
+  - action difference 4.3e-6.
+- **`main` (`acbabcd`).** No 87-frame teacher exists, so this used a random
+  untrained 87-frame tracker (`--teacher-status smoke`, mechanics only, 60
+  then 80 iterations):
+  - training ran at 1.42 s per iteration;
+  - the resume at 60 worked;
+  - training state was preserved at every evaluation;
+  - the export had 0 token mismatches in parity and in 782 closed-loop steps.
+
+  Learned-prior quality on `main` waits for an 87-frame teacher. The later
+  commits `cf35fc7` to `b3a3039` change telemetry and reference offsets, not
+  the prior's optimization.
 
 ## Launch commands
 

@@ -159,6 +159,30 @@ def tf32(enabled: bool):
     m.allow_tf32, c.allow_tf32 = prev
 
 
+class BF16Linear(torch.nn.Linear):
+  """Linear whose training forward (and so backward) runs in BF16 and returns
+  FP32. Weights, optimizer state and checkpoints stay FP32; eval mode is the
+  plain FP32 layer, so evaluation, generation and export are unchanged."""
+
+  def forward(self, x: torch.Tensor) -> torch.Tensor:
+    if not self.training:
+      return super().forward(x)
+    b = None if self.bias is None else self.bias.to(torch.bfloat16)
+    return F.linear(x.to(torch.bfloat16), self.weight.to(torch.bfloat16), b).float()
+
+
+def bf16_linears(prior: P.CodePrior) -> None:
+  """Train the transformer feed-forward, output head and observation-encoder
+  Linears in BF16. Attention, LayerNorm, the residual stream, the token
+  embedding and the loss keep FP32/TF32: making every matmul BF16 diverged
+  (stage2-implementation.md). Swapping the class keeps parameters, their
+  initialization and state-dict keys."""
+  layers = [m for layer in prior.transformer.layers for m in (layer.linear1, layer.linear2)]
+  layers += [prior.head] + [m for m in prior.obs_encoder if isinstance(m, torch.nn.Linear)]
+  for m in layers:
+    m.__class__ = BF16Linear
+
+
 def dist_world() -> tuple[int, int]:
   if dist.is_available() and dist.is_initialized():
     return dist.get_rank(), dist.get_world_size()
@@ -328,6 +352,8 @@ class Stage2Trainer:
       cfg.norm_ema_decay,
       cfg.norm_clamp,
     ).to(device)
+    if cfg.bf16_linears and device.startswith("cuda"):
+      bf16_linears(self.prior)
     # Data-parallel ranks average gradients (spec); the per-rank minibatch and
     # learning rate are unchanged. Observation statistics are synchronized
     # explicitly in ``RunningObsNorm.update``, so buffers are not broadcast.

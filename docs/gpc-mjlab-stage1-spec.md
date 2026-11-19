@@ -1177,6 +1177,14 @@ adaptations, not Robo-GPC or GPC-code settings.
 - Prior optimization uses TF32 matmuls; the frozen teacher, simulator-side
   calculations, evaluation and export stay FP32. Collection runs
   asynchronously, one rollout ahead of optimization.
+- Decision (owner, 2026-11-19): prior optimization also runs the transformer
+  feed-forward Linears, the output head and the observation-encoder Linears
+  in BF16 (`bf16_linears`, on by default). Attention, LayerNorm, the residual
+  stream, the token embedding and the loss stay FP32/TF32. Weights, optimizer
+  state, checkpoints, evaluation, generation and export stay FP32. BF16
+  autocast over the whole prior diverged and is not used. Run configurations
+  written before this decision resume without BF16. Evidence is in
+  [stage2-implementation.md](stage2-implementation.md) ("Speed experiments").
 - The first full run used width 512 and no finite iteration budget; only the
   GPC launcher transition ceiling would have stopped it. Width 1024 replaced it
   (see Width).
