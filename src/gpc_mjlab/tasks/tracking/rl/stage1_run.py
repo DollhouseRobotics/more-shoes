@@ -114,7 +114,10 @@ def provenance(cfg: Stage1Cfg, motions: Path | None, device: str, examples: list
     },
     "hardware": hw,
     "examples": examples,
-    "evaluation_manifest_sha256": E.sha256(Path(cfg.eval_manifest)) if cfg.eval_manifest else None,
+    # Only Stage 1 configurations name a locked evaluation manifest.
+    "evaluation_manifest_sha256": (
+      E.sha256(Path(manifest)) if (manifest := getattr(cfg, "eval_manifest", "")) else None
+    ),
   }
 
 
