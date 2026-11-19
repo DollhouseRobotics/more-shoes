@@ -39,7 +39,7 @@ defaults for the new implementation.
 - **Robot asset**: [Dollhouse Robotics robots](https://github.com/DollhouseRobotics/robots),
   pinned at `3e5fc3bd29858213626cdf7711803aab8a09611d`, for the canonical
   `g1_body25_head2` definition and colocated resources.
-- **Miniverse SDK**: `miniverse-sdk` 0.9.0 from PyPI (the `miniverse` Python
+- **Miniverse SDK**: `miniverse-sdk` 0.9.2 from PyPI (the `miniverse` Python
   package and executable), pinned in `pyproject.toml`; follow its installed
   `miniverse agent-help` topics and the
   [miniverse skill](https://github.com/DollhouseRobotics/miniverse/tree/main/skills/miniverse).

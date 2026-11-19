@@ -871,7 +871,7 @@ cu130 = [
 requires-dist = [
     { name = "dollhouse-robots", git = "https://github.com/DollhouseRobotics/robots?rev=3e5fc3bd29858213626cdf7711803aab8a09611d" },
     { name = "huggingface-hub", specifier = ">=0.34" },
-    { name = "miniverse-sdk", specifier = "==0.9.0" },
+    { name = "miniverse-sdk", specifier = "==0.9.2" },
     { name = "mjlab", git = "https://github.com/mujocolab/mjlab?rev=dcdf6ce519abfd2ea45e9503ae6fb650b75bb869" },
     { name = "onnx", specifier = ">=1.17" },
     { name = "onnxruntime", specifier = ">=1.22" },
@@ -1365,19 +1365,19 @@ wheels = [
 
 [[package]]
 name = "miniverse-sdk"
-version = "0.9.0"
+version = "0.9.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "rerun-sdk" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/13/b9/36e0001d12d95e93f52db083d4b93ba94967d46cbb6dfad00877cbca3515/miniverse_sdk-0.9.0-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:5eea587dfe8ee079636c4c2dc9f60c9349f7e054c5ffe6e2898936c6041741e3", size = 22521500, upload-time = "2026-11-18T06:00:49.906Z" },
-    { url = "https://files.pythonhosted.org/packages/50/06/32ba1ab15a81698ac3657dde81c90aa91d044632e684ec1544344050cf70/miniverse_sdk-0.9.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:8283b9ff032617c6e37e8714e603463e5a176d0456ac8815897e6092b8287560", size = 22364135, upload-time = "2026-11-18T06:00:53.707Z" },
-    { url = "https://files.pythonhosted.org/packages/68/19/7fa6bc836eb4637933e81ea0d44909136a0d3d6c2291388de510f7ca8f4f/miniverse_sdk-0.9.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:6fe30ac4b0e03bfdd6aac50a0d3587743eb319f8fe7f6ee742220865cbccd0df", size = 22610246, upload-time = "2026-11-18T06:00:57.888Z" },
-    { url = "https://files.pythonhosted.org/packages/7a/1d/28d2fbe074cf25d1a0712dd78ff115158e508a8c4d0342166433bd2b28af/miniverse_sdk-0.9.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:7f43a1ca16edcf37795726737785fc0d230e3edf1b1a4df44ee436bbdf7726ea", size = 22862037, upload-time = "2026-11-18T06:01:01.689Z" },
-    { url = "https://files.pythonhosted.org/packages/52/6c/2e93667cf007fce6ac2cbb09a236458cf28580a091c0e40441748aef5b9e/miniverse_sdk-0.9.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:9d8e5719a0f4168da467109a0cc012620dae5d772d72f3d060fd49b077f46c5e", size = 22571337, upload-time = "2026-11-18T06:01:05.372Z" },
-    { url = "https://files.pythonhosted.org/packages/7c/bf/4f29395fc1b7d2f71a6687bc833e902802db4f6d47c43c060344b693748d/miniverse_sdk-0.9.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:63a9b8ee89f3252a0adcd23e13c020cd0a4e6a323365d1e39c06b7fd4b03e394", size = 22920644, upload-time = "2026-11-18T06:01:09.351Z" },
-    { url = "https://files.pythonhosted.org/packages/96/e0/77839e38f692f6f91c9889f43cb3788615de125c60a59e4c60c2c3735c7b/miniverse_sdk-0.9.0-py3-none-win_amd64.whl", hash = "sha256:ebf90cb1c4ce6345625bd207131e6f2b3c7e9f5ad7d374921b0970d45c20f9e6", size = 22799497, upload-time = "2026-11-18T06:01:13.144Z" },
+    { url = "https://files.pythonhosted.org/packages/c8/8f/f6936a0ea4ee83892448c58b57b16961d54d9772ac020a0b111f996823dd/miniverse_sdk-0.9.2-py3-none-macosx_10_12_x86_64.whl", hash = "sha256:5680ccd3ae5c0b551528179385a796ea53cbf128dd8e7a4b86d43e1f7e888980", size = 22523858, upload-time = "2026-11-19T05:06:04.159Z" },
+    { url = "https://files.pythonhosted.org/packages/e6/e5/b778e0582e1e907ab764994fbae00a294d13cd42d849454de6ace1ec2126/miniverse_sdk-0.9.2-py3-none-macosx_11_0_arm64.whl", hash = "sha256:efe669054c8443faee3606e9a79d6529ea91f9a35fe8c4716361a10c917d2644", size = 22368004, upload-time = "2026-11-19T05:06:08.049Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/c7/6ea93b2e9917982fbdb5a48627e6831a90823cffc4093baf1fede062576d/miniverse_sdk-0.9.2-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:7ba3c88006e448c5f81566bc064aefe845464c4fa4539aa55f52203cc58f3941", size = 22610730, upload-time = "2026-11-19T05:06:11.973Z" },
+    { url = "https://files.pythonhosted.org/packages/93/d3/6ec7a0f4fc46089eace177e3b6a63003f81a3bd7161bb39421b288c6107d/miniverse_sdk-0.9.2-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:d4c6f9ae4d84470b2bf66833f19f463c5c58db3412bd4e7e3e7a3d9824ec9d9d", size = 22863850, upload-time = "2026-11-19T05:06:16.485Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/04/736f56458bac901726f74a0f0a0dd21eead4683a5065a9778b4332828b7a/miniverse_sdk-0.9.2-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:2077f8a54b5ac8a60e5342ff49cee2e226492f73dd04a627acd3933ba954ee0f", size = 22573527, upload-time = "2026-11-19T05:06:20.823Z" },
+    { url = "https://files.pythonhosted.org/packages/24/78/e03dd5fdff1c938179e19cebb44d27b19f6a2c7354c4a23f19d378e6c50e/miniverse_sdk-0.9.2-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:7463ffbd01eb0586001d851aca1c193c344a76180fa153ea29d05248be55cd8f", size = 22922889, upload-time = "2026-11-19T05:06:25.307Z" },
+    { url = "https://files.pythonhosted.org/packages/15/52/cb0132dd18dfd08d34e2ed18933bea15b2e31e1c9bb0119bf31a75dc3aea/miniverse_sdk-0.9.2-py3-none-win_amd64.whl", hash = "sha256:a08f0e318031b510d6ff86d35a916f4855725239f1cfda0e980cdfb13e9c6118", size = 22801951, upload-time = "2026-11-19T05:06:29.15Z" },
 ]
 
 [[package]]
