@@ -78,6 +78,7 @@ def track_windows(
   kin: K.Kinematics,
   kin_torso: K.Kinematics,
   action_clip: float,
+  reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
 ) -> list[dict]:
   spec = mujoco.MjSpec.from_file(str(xml))
   spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0.0, 0.0, 0.05])
@@ -134,7 +135,7 @@ def track_windows(
   targets = torch.zeros(T, n, len(names))
   valid = torch.zeros(T, n, dtype=torch.bool)
   prev, hist = torch.zeros(n, len(names)), None
-  offs = torch.arange(1, O.FUTURE + 1)
+  offs = torch.tensor(O.validate_reference_offsets(reference_offsets))
   for i in range(T):
     live = alive & (i < steps)
     if not live.any():
@@ -198,7 +199,13 @@ _WORKER: dict = {}
 CHUNK = 16
 
 
-def _init_worker(motions: Path, windows: list, tracker_state: dict, action_clip: float) -> None:
+def _init_worker(
+  motions: Path,
+  windows: list,
+  tracker_state: dict,
+  action_clip: float,
+  reference_offsets: tuple[int, ...],
+) -> None:
   from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, build_kinematics
 
   torch.set_num_threads(1)
@@ -214,6 +221,7 @@ def _init_worker(motions: Path, windows: list, tracker_state: dict, action_clip:
     lib=lib,
     windows=windows,
     action_clip=action_clip,
+    reference_offsets=reference_offsets,
     categories={c["name"]: c["category"] for c in lib.clips},
   )
 
@@ -243,6 +251,7 @@ def _evaluate_one(shoe: Shoe, robot_xml: Path, out_dir: Path, poses: list[dict])
       w["kin"],
       w["kin_torso"],
       w["action_clip"],
+      w["reference_offsets"],
     )
   standing = {
     ("noisy" if noisy else "clean"): standing_check(
@@ -279,6 +288,7 @@ def evaluate_shoes(
   action_clip: float,
   poses: list[dict],
   workers: int,
+  reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
 ) -> list[dict]:
   """One result per shoe, in order, from ``workers`` processes (in this
   process when ``workers`` is 1; each worker needs about 1.5 GB)."""
@@ -296,13 +306,13 @@ def evaluate_shoes(
     return result
 
   if workers <= 1:
-    _init_worker(motions, windows, tracker_state, action_clip)
+    _init_worker(motions, windows, tracker_state, action_clip, reference_offsets)
     return [report(s, _evaluate_one(s, robot_xml, out_dir, poses)) for s in shoes]
   with ProcessPoolExecutor(
     workers,
     mp_context=multiprocessing.get_context("spawn"),
     initializer=_init_worker,
-    initargs=(motions, windows, tracker_state, action_clip),
+    initargs=(motions, windows, tracker_state, action_clip, reference_offsets),
   ) as pool:
     futures = [pool.submit(_evaluate_one, s, robot_xml, out_dir, poses) for s in shoes]
     return [report(s, f.result()) for s, f in zip(shoes, futures, strict=True)]

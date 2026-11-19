@@ -16,6 +16,7 @@ import math
 import re
 import shutil
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -56,10 +57,13 @@ def sha256(path: Path) -> str:
     return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def reference_bank(lib: MotionLibrary) -> tuple[torch.Tensor, torch.Tensor]:
-  """(M, max_len + FUTURE + 1, 67) states, padded past each clip end exactly as
+def reference_bank(
+  lib: MotionLibrary, reference_offsets: Sequence[int] = O.DEFAULT_REFERENCE_OFFSETS
+) -> tuple[torch.Tensor, torch.Tensor]:
+  """(M, max_len + max_offset + 1, 67) states, padded past each clip end exactly as
   training encoder lookups pad (final pose, zero velocity)."""
-  width = int(lib.lengths.max()) + O.FUTURE + 1
+  reference_offsets = O.validate_reference_offsets(reference_offsets)
+  width = int(lib.lengths.max()) + max(reference_offsets) + 1
   frames = torch.arange(width, device=lib.device)
   clips = torch.arange(lib.num_clips, device=lib.device)
   bank = lib.state(clips[:, None].expand(-1, width), frames[None].expand(lib.num_clips, -1))
@@ -68,18 +72,26 @@ def reference_bank(lib: MotionLibrary) -> tuple[torch.Tensor, torch.Tensor]:
 
 class InferenceGraph(nn.Module):
   def __init__(
-    self, tracker: Tracker, kin_torso: K.Kinematics, lib: MotionLibrary, action_clip: float
+    self,
+    tracker: Tracker,
+    kin_torso: K.Kinematics,
+    lib: MotionLibrary,
+    action_clip: float,
+    reference_offsets: Sequence[int] = O.DEFAULT_REFERENCE_OFFSETS,
   ):
     super().__init__()
+    self.reference_offsets = O.validate_reference_offsets(reference_offsets)
     self.tracker = copy.deepcopy(tracker).cpu().eval()
     self.kin_torso = copy.deepcopy(kin_torso).cpu()
-    bank, lengths = reference_bank(lib)
+    bank, lengths = reference_bank(lib, self.reference_offsets)
     self.register_buffer("bank", bank)
     self.register_buffer("lengths", lengths)
     names = G1.ACTION_JOINT_NAMES
     self.register_buffer("default_q", torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names]))
     self.register_buffer("scale", torch.tensor([G1.ACTION_SCALE[n] for n in names]))
-    self.register_buffer("offsets", torch.arange(O.FUTURE + 1))
+    # Separate the current alignment anchor from the configured samples;
+    # offset zero intentionally appears twice for the SuperMimic cadence.
+    self.register_buffer("offsets", torch.tensor((0, *self.reference_offsets)))
     self.action_clip = action_clip
 
   def forward(self, robot_state, past_obs, prev_action, reset, motion, frame):
@@ -520,6 +532,7 @@ def closed_loop_check(
   kin: K.Kinematics,
   kin_torso: K.Kinematics,
   seconds: float = 10.0,
+  reference_offsets: Sequence[int] = O.DEFAULT_REFERENCE_OFFSETS,
 ) -> dict:
   """Run the bundle's own policy.py and ONNX model on its MJCF in native MuJoCo.
 
@@ -533,6 +546,7 @@ def closed_loop_check(
 
   from gpc_mjlab.tasks.tracking.mdp import rewards as R
 
+  reference_offsets = O.validate_reference_offsets(reference_offsets)
   # The embodiment has no ground (Miniverse supplies it), so add the training
   # plane; without it the robot free-falls and every reference "fails" at 0.24 s.
   spec = mujoco.MjSpec.from_file(str(bundle_dir / "embodiment" / "robot.xml"))
@@ -592,7 +606,7 @@ def closed_loop_check(
         obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)
       )
       f = torch.tensor([min(i, length - 1)], device=lib.device)
-      offs = torch.arange(1, O.FUTURE + 1, device=lib.device)
+      offs = torch.tensor(reference_offsets, device=lib.device)
       ref_now = lib.state(clip_t, f).float().cpu()
       fut = lib.state(clip_t[:, None], f[:, None] + offs).float().cpu()
       action = tracker(O.encoder_features(kin_torso, s, ref_now, fut), hist)

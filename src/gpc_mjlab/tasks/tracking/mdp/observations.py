@@ -7,6 +7,8 @@ imagined rollouts share one implementation.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import torch
 
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
@@ -18,6 +20,21 @@ FUTURE = 10
 ENCODER_FRAME_DIM = 69
 ENCODER_DIM = FUTURE * ENCODER_FRAME_DIM
 LOCAL_STATE_DIM = 64
+
+DEFAULT_REFERENCE_OFFSETS = tuple(range(0, 46, 5))
+
+
+def validate_reference_offsets(offsets: Sequence[int]) -> tuple[int, ...]:
+  """Ten chronological policy-frame samples; zero is a conditioning sample only."""
+  offsets = tuple(offsets)
+  if (
+    len(offsets) != FUTURE
+    or any(type(v) is not int or v < 0 for v in offsets)
+    or any(a >= b for a, b in zip(offsets, offsets[1:], strict=False))
+  ):
+    raise ValueError("reference_offsets must be ten strictly increasing nonnegative integers")
+  return offsets
+
 
 # Additive uniform sensor-noise half widths per observation block (SM Table A.1).
 NOISE_HALF_WIDTH = (
@@ -123,7 +140,8 @@ def encoder_features(
   """BeyondMimic-aligned future reference window (690 scalars).
 
   ``robot_state`` and ``ref_now`` are (..., 67); ``ref_future`` holds the
-  +1..+10 policy frames, (..., 10, 67). One alignment transform from the
+  ten configured policy-frame samples, (..., 10, 67), CQ offsets 0, 5, ..., 45.
+  One alignment transform from the
   current robot and reference torso poses is applied to every future frame
   (not recentred per frame); results are expressed relative to the actual
   torso position in robot-yaw axes. ``kin_torso`` outputs only torso_link.

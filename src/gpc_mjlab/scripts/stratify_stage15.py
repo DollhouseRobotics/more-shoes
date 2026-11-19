@@ -22,7 +22,7 @@ from pathlib import Path
 
 import torch
 
-from gpc_mjlab.rl.networks import Tracker
+from gpc_mjlab.rl.networks import Tracker, tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import stratification as S
@@ -52,7 +52,7 @@ def main() -> None:
   state = torch.load(init["path"], map_location=args.device, weights_only=False)
   cfg = stage1_cfg(state["cfg"])
   tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA).to(args.device)
-  tracker.load_state_dict(state["tracker"])
+  tracker.load_state_dict(tracker_weights(state))
   tracker.eval().requires_grad_(False)
   del state
 
@@ -75,6 +75,7 @@ def main() -> None:
     kin_torso,
     cfg.gamma,
     clip_frames + 1,
+    reference_offsets=cfg.reference_offsets,
   )
   t0 = time.time()
   results = S.stratify(tracker, env, args.rollouts, args.seed, cfg.action_clip)

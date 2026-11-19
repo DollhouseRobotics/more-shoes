@@ -24,7 +24,7 @@ class Stage1Cfg:
   critic_minibatches: int = 4
   action_noise_std: float = 0.1
   utd: float = 0.4  # iterations per vector step -> 2 and 3 steps alternately
-  lr: float = 2e-4  # one GPU, all three optimizers
+  lr: float = 4e-4  # CQ base rate; actor initially uses 4x this rate
   lr_floor_ratio: float = 0.03
   lr_decay_iterations: int = 250_000
   actor_betas: tuple[float, float] = (0.9, 0.95)
@@ -41,6 +41,8 @@ class Stage1Cfg:
   eval_interval: int = 500  # iterations (250 before the 2026-11-07 throughput work)
   eval_envs: int = 512  # half held-out validation clips, half training clips
   eval_steps: int = 500
+  eval_manifest: str = ""  # optional locked list of {name, start_frame}
+  eval_nominal: bool = False  # paired clean/nominal suite, in addition to randomized
   checkpoint_interval: int = 1000  # policy checkpoints, each published to Miniverse
   resume_interval: int = 1000  # native resumable state, overwritten in place (was 250)
   log_interval: int = 10
@@ -60,6 +62,20 @@ class Stage1Cfg:
   # Fine-tune start: a resumable state without replay. Context-input weights it
   # lacks start at zero, normalizers are kept and replay refills by collection.
   init_from: str = ""
+  # --- Accepted CQ recipe (owner, 2026-11-18) ---
+  reference_offsets: tuple[int, ...] = tuple(range(0, 46, 5))
+  reward_scale: float = 0.02
+  reward_anchor: int = 0  # pelvis; encoder alignment stays torso
+  contact_weight: float = 0.25  # imagination only, before reward_scale
+  policy_ema_decay: float = 0.995
+  actor_lr_multiplier: float = 4.0
+  actor_lr_trigger: float = 0.75
+  actor_lr_decay_steps: int = 300
+  actor_lr_decay_by: int = 1400
+  recent_failure_share: float = 0.30
+  probe_share: float = 0.15
+  probe_start: int = 1000
+  probe_every: int = 125
 
   def steps_for_iteration(self, iteration: int) -> int:
     return int((iteration + 1) / self.utd + 1e-9) - int(iteration / self.utd + 1e-9)

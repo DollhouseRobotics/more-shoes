@@ -298,6 +298,7 @@ def rollout(
   tracker: Tracker,
   kin_torso: K.Kinematics,
   action_clip: float,
+  reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
 ) -> list[dict]:
   """Track each (clip, start, steps) window from its reference state with
   clean observations, as ``shoe_eval.track_windows`` does for a bare robot,
@@ -330,7 +331,7 @@ def rollout(
   robot = [state()]
   failed_at = torch.full((n,), -1)
   prev, hist = torch.zeros(n, len(names)), None
-  offs = torch.arange(1, O.FUTURE + 1)
+  offs = torch.tensor(O.validate_reference_offsets(reference_offsets))
   for i in range(T):
     s = robot[-1]
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q)

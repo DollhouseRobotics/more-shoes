@@ -1,4 +1,4 @@
-"""Stage 1 networks: FSQ tracker, learned dynamics, failure head and critic.
+"""Stage 1 networks: FSQ tracker, learned dynamics and critic.
 
 Widths follow the specification (SM Table A.4 with the Robo-GPC FSQ latent).
 Activations, normalization and initialization are not published; the choices
@@ -12,6 +12,11 @@ from torch import nn
 
 FSQ_DIM = 16
 FSQ_HALF_LEVELS = 3  # seven levels: integers -3..3
+
+
+def tracker_weights(checkpoint: dict) -> dict:
+  """Inference uses the EMA policy; older checkpoints have only live weights."""
+  return checkpoint["ema"] if checkpoint.get("ema") is not None else checkpoint["tracker"]
 
 
 def mlp(
@@ -93,20 +98,25 @@ class Tracker(nn.Module):
 
 
 class WorldModel(nn.Module):
-  """Deterministic local-frame increment dynamics plus a learned failure head.
+  """Deterministic velocity-delta dynamics with fixed normalization.
 
   ``dynamics`` maps normalized (local state, executed action, normalized
-  context) to normalized increments; ``failure`` maps normalized failure
-  features of the next state to a logit.
+  context) to normalized velocity deltas. Full-state error normalization
+  retains pose supervision after analytic integration; termination is analytic.
   """
 
   def __init__(
-    self, local_dim: int, action_dim: int, context_dim: int, increment_dim: int, failure_dim: int
+    self,
+    local_dim: int,
+    action_dim: int,
+    context_dim: int,
+    increment_dim: int,
+    state_error_dim: int,
   ):
     super().__init__()
     self.local_norm = Normalizer(local_dim)
     self.increment_norm = Normalizer(increment_dim)
-    self.failure_norm = Normalizer(failure_dim)
+    self.error_norm = Normalizer(state_error_dim)
     self.dynamics = mlp(
       local_dim + action_dim + context_dim,
       (2048, 2048, 2048),
@@ -114,14 +124,10 @@ class WorldModel(nn.Module):
       nn.SiLU,
       layer_norm=True,
     )
-    self.failure = mlp(failure_dim, (512, 256), 1, nn.SiLU)
 
   def increment(self, local: torch.Tensor, action: torch.Tensor, context: torch.Tensor):
     out = self.dynamics(torch.cat((self.local_norm(local), action, context), -1))
     return out * self.increment_norm.std + self.increment_norm.mean
-
-  def failure_logit(self, features: torch.Tensor) -> torch.Tensor:
-    return self.failure(self.failure_norm(features))[..., 0]
 
 
 class Critic(nn.Module):

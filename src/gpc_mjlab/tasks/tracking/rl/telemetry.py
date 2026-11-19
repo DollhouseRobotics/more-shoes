@@ -25,10 +25,10 @@ import miniverse
 class Telemetry:
   """Open or resume the Miniverse run in ``run_dir``, based on its source bundle."""
 
-  def __init__(self, run_dir: Path, name: str):
+  def __init__(self, run_dir: Path, name: str, *, enabled: bool = True):
     # Only the process that owns the run constructs this (rank 0 under torchrun).
     base = Path(run_dir) / "bundle" / "source.mini"
-    self.run = miniverse.init(run_dir, base, name=name, rank=0)
+    self.run = miniverse.init(run_dir, base, name=name, rank=0) if enabled else None
     self.lock = threading.Lock()
     self.local = (Path(run_dir) / "metrics.jsonl").open("a")
 
@@ -37,11 +37,13 @@ class Telemetry:
     with self.lock:
       self.local.write(json.dumps({"step": step, "time": time.time(), "metrics": clean}) + "\n")
       self.local.flush()
-      self.run.log(clean, step=step)
+      if self.run is not None:
+        self.run.log(clean, step=step)
 
   def close(self) -> None:
     with self.lock:
-      self.run.finish()
+      if self.run is not None:
+        self.run.finish()
       self.local.close()
 
 

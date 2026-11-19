@@ -8,6 +8,80 @@ not repeated here except where an implementation detail depends on them.
 Engineering choices are ours: they are not SuperMimic, Robo-GPC or BeyondMimic
 paper values.
 
+## Accepted CQ cutover
+
+The owner selected CQ on 2026-11-19. Stage 1 now trains this recipe directly;
+there is no campaign registry or selector for the rejected recipes. The
+[specification](gpc-mjlab-stage1-spec.md#optimizers-and-learning-rate-schedule)
+owns its settings. The world model stays 3 x 2048, with ten model batches and
+4096 imagined rollouts per update. CQ adds the spaced reference window,
+pelvis-anchored scaled reward, imagination-only contact bonus, Muon/Adam
+split, temporary actor LR multiplier, policy EMA and recent/probe reset focus.
+It retains FSQ without a decoder reference skip and retains actuator randomization.
+
+Native policy checkpoints keep live and EMA weights. Native resume keeps both,
+Muon/Adam states, replay, sampler focus statistics, probe RNG and LR-decay state.
+Exports, standalone evaluations and downstream frozen teachers select EMA when
+present, with live-only compatibility for older inference checkpoints. Export
+and contact-quality evaluation use the saved reference offsets, not an
+assumed consecutive +1..+10-frame window. Old learned-pose/failure world
+models and Adam-only training states cannot resume CQ.
+
+The owner-disabled Miniverse path remains available with `--no-miniverse` and
+persists in `offline.json`. It creates no SDK run, source bundle or published
+checkpoint. Otherwise the newer SDK 0.9 local run-directory integration on
+main is retained. No retired cloud-run API or metrics-source scaffold remains.
+
+### CQ cutover validation, 2026-11-19
+
+Executed on the CPU-only orb, two CPU threads, PyTorch 2.15.0+cpu,
+MJLab `dcdf6ce519abfd2ea45e9503ae6fb650b75bb869`, miniverse-sdk 0.9.0,
+and canonical robot asset `3e5fc3bd29858213626cdf7711803aab8a09611d`.
+The code is the CQ cutover diff on main `971b5e4`; scratch commands and
+reports are retained under `.amp/in/orb-backup/cq-cutover/`, not committed.
+No GPU rental, full training run or Miniverse run/publication was started.
+
+Commands executed from the repository root:
+
+```sh
+PYTHONPATH=src .venv/bin/python .amp/in/orb-backup/cq-cutover/validate.py native
+PYTHONPATH=src .venv/bin/python .amp/in/orb-backup/cq-cutover/validate.py training
+uvx ruff check src --output-format concise
+uvx ruff format --check src
+git diff HEAD --check
+```
+
+- Native control used final CQ seed-1 checkpoint at update 20,000,
+  SHA256 `2c189028cd4a09ce6e68938a78169822f44478004bb815d84a941c4abb740466`.
+  Recipe defaults matched the checkpoint. All 175 native MuJoCo transitions
+  over `crawl_000` and `getup_022_supine` were bit-identical to the saved
+  campaign rollout implementation with matched references and weights.
+- Local export parity had maximum action error 2.81e-6, with exact FSQ codes,
+  reference samples and observation history. Fifty closed-loop transitions
+  had maximum native/exported action difference 2.27e-6.
+- A bounded, seed-20261119 MJLab run used two environments and those two real
+  reference clips. It retained CQ network widths, optimizers and reward,
+  with 32 fill steps, one model batch of four, four imagined rollouts of
+  horizon three, one critic minibatch/epoch and eight-step evaluations.
+  One optimization update changed policy weights, advanced EMA once and
+  emitted only finite metrics. Eight-step evaluation model position error
+  decreased from 0.2877 m to 0.2544 m. This single update is a runtime check,
+  not evidence of converged tracking quality.
+- Evaluation preserved training fingerprints. A separate EMA probe also
+  left continuing episodes at their nonzero progress of 37 steps unchanged.
+  Native save/load preserved EMA, learned sampler statistics and probe RNG;
+  reset sampling RNG intentionally advanced on resume's fresh episodes.
+  Fine-tune initialization loaded Muon/Adam moments. Actor/base LR ratios
+  at the start, trigger, midpoint and end were 4, 4, 2.5 and 1.
+- The bounded run finished in 62.5 seconds with local JSONL metrics and
+  native checkpoints, no Miniverse run or bundle. MuJoCo emitted expected
+  20-iteration line-search-limit warnings. Lint, format and diff checks passed.
+
+The completed campaign's broader quality evidence is in the
+[contact/flight evaluation report](https://ampcode.com/artifacts/stage-1-contact-flight-evaluation-d878df13-5041-4abc-8a72-6b24c272417c).
+This cutover has not repeated GPU compilation/CUDA-graph validation, full-batch
+training, Miniverse publication or end-to-end Stage 1.5/Stage 2 training.
+
 ## Package map
 
 | Module | Responsibility |
@@ -27,6 +101,12 @@ no MJLab reward, observation or termination terms and disables auto-reset: the
 trainer evaluates the stateless `mdp` functions on the clean generalized state
 after each step. Simulator collection and imagination therefore share one
 implementation and one reward scale (MJLab's dt reward scaling is disabled).
+
+As of 2026-11-17, friction and torso COM are sampled once per world at
+construction and retained through resets. Calibration bias, added torso mass,
+motor strength, PD gain and armature still resample per episode. This shared
+environment behavior also applies to later stages; ranges and context width
+are unchanged. New simulator instances on resume get fresh startup draws.
 
 ## Data
 
@@ -87,7 +167,7 @@ limit warnings are expected at these budgets; constraint overflow is logged
 - MJLab position actuators have no internal dynamic state, so generalized
   coordinates plus realized context are treated as Markov.
 - Encoder window: torso features from one alignment transform frozen across
-  +1..+10 frames, expressed relative to the actual torso in robot-yaw axes;
+  offsets 0, 5, ..., 45 frames, expressed relative to the actual torso in robot-yaw axes;
   orientation as the first two rotation-matrix columns. Yaw extraction uses
   the projected body x axis (no `atan2`), so the same function exports to ONNX.
 - Jitter and standing diagnostics (`mdp/jitter.py`, `rl/standing.py`):
@@ -129,34 +209,76 @@ limit warnings are expected at these budgets; constraint overflow is logged
   Miniverse ONNX runtime allowlist rejects `Round`.
 - Fixed input normalizers (mean/std, std floor 1e-2) fitted once on the 64-step
   initial replay fill for encoder features, decoder history (previous-action
-  channels left unscaled), dynamics inputs, increments (std floor 1e-4),
-  failure features and critic features (context and previous-action left
+  channels left unscaled), dynamics inputs, velocity deltas and full-state
+  errors (std floor 1e-4), and critic features (context and previous-action left
   unscaled). They are part of the checkpoint and the exported graph.
-- Critic output is scaled by 100 (returns reach 500).
+- Critic output is scaled by 100 times reward_scale, 2 for CQ.
 - Adam epsilons 1e-8, no weight decay, world-model and critic betas
   (0.9, 0.999) (PyTorch defaults); actor betas (0.9, 0.95) per spec.
+- Muon handles hidden linear matrices of the actor/world MLPs; Adam handles
+  their first/last matrices, biases and normalization parameters. The critic
+  remains Adam. The implementation is attributed to pinned BlinkMimic source
+  in `rl/optim.py`, including its MIT notice.
 
 ### World model
 
-- Dynamics predicts a 66-scalar local increment: pelvis displacement and
-  linear-velocity change in heading axes, rotation increment as a body-frame
-  rotation vector composed on the tangent space, angular-velocity change and
-  joint changes. Inputs: local state, executed action and normalized context;
-  no global XY or yaw.
-- Loss: per-step mean squared error of the increment between the predicted
-  and true next state, normalized by the increment std, summed over the
-  8-step autoregressive window, plus the failure BCE. Rewards and observations
-  are analytic, so they have no loss terms.
-- Failure head: MLP (512, 256) on signed pelvis height and gravity-z
-  differences to the original reference plus local state, trained with BCE
-  on hard physical failures only.
+- As of 2026-11-17, dynamics predicts 33 velocity deltas in the current pelvis
+  frame: linear (3), angular (3), and joint (27). Root and joint poses integrate
+  analytically with current velocity plus 0.625 times the delta at dt=0.02 s,
+  matching official SuperMimic's four-substep coefficient. Angular velocity
+  is transported into the next pelvis frame. There are no learned pose deltas.
+- Loss: per-step mean squared 66-channel pose/velocity error between predicted
+  and true next state, normalized by full-state temporal-change std from the
+  initial fill, summed over the 8-step autoregressive window. Velocity-output
+  normalization is separate. This preserves our loss scaling, not upstream's
+  Bryson scaling. Rewards, observations and termination have no learned losses.
+- Analytic termination follows BlinkMimic: height/tilt survival sigmoids with
+  thresholds 0.25 m / 0.8 and widths 0.02 m / 0.04, multiplied together. The
+  learned failure head and BCE loss are removed. Hard real-failure rules stay
+  unchanged. Old world-model/optimizer checkpoints cannot resume this model;
+  the tracker inference contract is unchanged. Stage 1.5 consumes this shared
+  model and now requires a newly trained compatible Stage 1 checkpoint.
+
+#### Baseline runtime validation (2026-11-17)
+
+Executed on the CPU-only Linux orb, two CPU threads, PyTorch 2.15.0+cpu,
+MuJoCo Warp 1.19.0 and locked MJLab/robot revisions. Base code is
+`00856e975d86fb671887c82be9c0badb25d92ce2`; the source patch SHA256 is
+`143596c29c5e11eb87adac39ba56c73b6c8b6f8a0381bfcf6ab003787e8abdbb`.
+Command: `.venv/bin/python .amp/in/orb-backup/validate_stage1_baseline.py`.
+The scratch probe is not committed as a unit test.
+
+- Actual MJLab environments, four worlds, seed 173, dt=0.005 and decimation=4:
+  reproduced friction/COM changes on the old reset implementation, then checked
+  fixed per-world values across full, partial and empty resets after the change.
+  Bias/mass/strength/gain/armature still resampled. Nominal and always-shod
+  variants passed; simulator friction/COM/bias matched the context throughout.
+- Analytic integration matched an independent SciPy world-frame rotation
+  calculation on 128 asymmetric poses/twists to 2.7e-15 maximum absolute error.
+  Velocity-delta round trips and gradients, including zero rotation, passed.
+- Height/tilt sigmoid boundary probes gave approximately 0.269, 0.500 and
+  0.731 across the height boundary, and 0.269/0.731 around the tilt boundary;
+  all gradients were finite.
+- Collected 32 real simulator transitions and passed them through the actual
+  eight-step model rollout. Model loss and gradients were finite. The actual
+  imagined actor step produced four 27-action vectors with finite actor
+  gradients through analytic integration/termination. Native world-model
+  state round-tripped bit-exactly. No optimizer updates were run.
+- `uvx ruff check` and `uvx ruff format --check` passed for all six changed
+  Python files. Stage 1 and Stage 1.5 import successfully.
+
+These checks validate runtime paths, not learning quality. No motion corpus
+was trained on, no paid hardware was provisioned and no training run was
+created. GPU training, CUDA capture, full trainer resume, export and actual
+published-checkpoint rollouts remain unverified for this new baseline. Earlier
+GPU timings below predate these model changes and are estimates' inputs only.
 
 ### Imagination, critic and loop
 
 - Imagined episodes stop at clip completion: the step that reaches the final
   clip frame has termination weight 1 and later steps are masked out of the
   critic loss. Artificial 10 s timeouts are not modeled; imagination continues
-  while the clip lasts. Survival uses the learned failure probability.
+  while the clip lasts. Survival uses the analytic failure probability.
 - The actor loss is the negative mean imagined return divided by the horizon.
   Gradient flows through the frozen world model, the analytic reward, the
   sensor-noise-corrupted observation history and the FSQ straight-through

@@ -31,7 +31,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl import prior as P
-from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker
+from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker, tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp import rewards as R
 from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
@@ -66,7 +66,7 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
   """
   state = torch.load(path, map_location="cpu", weights_only=False)
   tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA)
-  tracker.load_state_dict(state["tracker"])
+  tracker.load_state_dict(tracker_weights(state))
   tracker.eval().requires_grad_(False)
   info = {
     "path": str(path),
@@ -74,6 +74,7 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
     "stage": str(state.get("stage", "1")),
     "iteration": int(state.get("iteration", -1)),
     "action_clip": float(state["cfg"]["action_clip"]),
+    "reference_offsets": tuple(state["cfg"].get("reference_offsets", range(1, 11))),
     "tracker_digest": tensor_digest(tracker.state_dict().values()),
   }
   for key in ("init_checkpoint", "init_tracker_digest", "stratification_sha256", "smoke"):
@@ -198,6 +199,7 @@ class Collector:
       steps,
       cuda_graphs=cfg.cuda_graphs,
       compile_rewards=cfg.compile_rewards,
+      reference_offsets=self.teacher_info["reference_offsets"],
     )
     self.transitions = 0
 
@@ -365,6 +367,7 @@ class Stage2Trainer:
       reset_perturbation=False,
       cuda_graphs=cfg.cuda_graphs,
       compile_rewards=cfg.compile_rewards,
+      reference_offsets=self.teacher_info["reference_offsets"],
     )
 
   def _record(self, **values) -> None:

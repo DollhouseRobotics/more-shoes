@@ -1,7 +1,9 @@
-"""Per-episode physical randomization and its realized simulator context.
+"""Physical randomization and its realized simulator context.
 
 Selected ranges (spec "Physical domain randomization"), drawn independently
-and uniformly at every episode reset and held fixed within the episode:
+and uniformly. Foot friction and torso COM are drawn once per world when the
+environment is constructed; all other parameters are drawn at every episode
+reset. All parameters stay fixed within an episode:
 
   foot friction            per env       [0.3, 1.2] (absolute, all foot geoms)
   joint calibration bias   per actuator  [-0.01, 0.01] rad
@@ -189,6 +191,11 @@ class PhysicsRandomization:
       [torch.full((len(RANGES[k]),), float(NOMINAL[k]), device=env.device) for k in RANGES]
     )
     self.context[:] = self._nominal_context
+    if not self.nominal:
+      startup = [0, 2, 3, 4]  # friction and torso COM, fixed for this world's lifetime
+      self.context[:, startup] = lo[startup] + torch.rand(
+        env.num_envs, len(startup), device=env.device
+      ) * (hi[startup] - lo[startup])
     self._resolved = False
 
   def _resolve(self) -> None:
@@ -317,6 +324,8 @@ class PhysicsRandomization:
       ctx = self._nominal_context.expand(n, -1).clone()
     else:
       ctx = self.lo + torch.rand(n, CONTEXT_DIM, device=env.device) * (self.hi - self.lo)
+      ctx[:, 0] = self.context[env_ids, 0]
+      ctx[:, 2:5] = self.context[env_ids, 2:5]
     self.context[env_ids] = ctx
     m, d = env.sim.model, self.default
     e = env_ids[:, None]

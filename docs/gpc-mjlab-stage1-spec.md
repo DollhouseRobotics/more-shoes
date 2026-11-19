@@ -110,7 +110,7 @@ repository is not an implicit authority for any other unselected setting.
 | Learned codebook | None; FSQ supplies an implicit codebook | RG |
 | Motion encoder hidden widths | 2048, 1024, 512, 256 | SM Table A.4 |
 | Motion encoder output width | 16, replacing SM's continuous 32D latent | RG, Decision |
-| Future-reference window | 10 consecutive future policy frames, offsets +1 through +10; at 50 Hz, +20 through +200 ms | SM frame count; Decision for offsets |
+| Future-reference window | 10 policy samples at offsets 0, 5, ..., 45; at 50 Hz, 0 through 900 ms | CQ acceptance; SM public-code spacing |
 | Decoder hidden widths | 2048, 1024, 512, 256 | SM Table A.4 |
 | Decoder observation history | Last 10 observations, oldest to newest, with channels, noise and reset padding specified below | SM frame count; Decision for layout |
 | Decoder output width | 27 normalized joint-setpoint actions; mapping specified below | Target robot, Decision |
@@ -325,9 +325,21 @@ per-body exponentials instead. Orientation error is the magnitude of the
 relative rotation's logarithm, not a difference between quaternion components.
 The two regularizers are weighted penalties, not exponential rewards.
 
-The paper labels the two global terms as root position and orientation. Using
-their coefficients on the previously selected BeyondMimic torso anchor is an
-explicit adaptation; the pelvis remains the separate failure-check body.
+Decision (owner, 2026-11-19): CQ uses the pelvis for reward body-pose
+alignment and the two global anchor terms. Encoder alignment stays torso-based.
+Real collection receives 0.02 times the base tracking reward. Imagination
+receives 0.02 times the sum of that base reward and the contact bonus below.
+The return sampler and actor-LR trigger use the unscaled torso diagnostic
+reward, without the contact bonus, so their units remain unchanged.
+
+The imagination-only contact bonus has weight 0.25. Each reference foot's
+contact flag is calibrated separately on each complete clip: ankle height
+below its fifth percentile plus 0.015 m and planar speed below 0.5 m/s. Predicted
+contact is sigmoid((0.045 - ankle height) / 0.005). The bonus is the mean over
+feet of `0.25 * (1 - (predicted_contact - reference_contact)^2 +
+reference_contact * exp(-planar_speed^2 / 0.3^2))`. This is a BlinkMimic-derived
+training term, not the contact/flight success scorer. Keep that scorer's
+torso alignment and prototype constants unchanged.
 Track the following 15 link origins, adapting BeyondMimic's 14 semantic bodies
 to Dollhouse and adding its head. Use link-origin velocities, not COM
 velocities, consistently in references, simulator and differentiable kinematics:
@@ -341,9 +353,9 @@ times its width, following MJLab's G1 default, and apply the selected -2
 penalty outside that interval. Physical hard limits remain unchanged. The
 0.9 factor is an explicit implementation choice, not stated in SuperMimic.
 
-Remove contact/self-collision reward penalties. Do not add energy, torque or
-alive terms to this selected reward. Physical contact and joint constraints
-remain enabled; removing a reward penalty does not remove them.
+Remove contact/self-collision reward penalties. Apart from the accepted CQ
+imagination contact bonus, do not add energy, torque or alive terms. Physical
+contact and joint constraints remain enabled.
 
 Decision (2026-11-05): an Extreme-RGMT foot-slip penalty (weight -0.1) was
 added after the full union run drifted in the standing evaluation, then
@@ -384,12 +396,16 @@ compares against reference tilt rather than requiring an upright robot.
 
 Keep physical failure and time-limit truncation distinct in replay and reset
 bookkeeping. A healthy 10-second timeout must not be labeled as a physical
-failure for the world model's termination predictor. Break replay windows at
-every reset; no model-fitting sequence may cross into a new episode.
+failure. Break replay windows at every reset; no model-fitting sequence may
+cross into a new episode.
 
-Retain SuperMimic's differentiable predicted failure probability and cumulative
-survival weights in imagined actor/critic rollouts, rather than applying a
-hard threshold that cuts their gradients. Episode-boundary handling is below.
+Decision (owner, 2026-11-17): use BlinkMimic's analytic soft failure probability
+before the experiments, replacing the learned failure head and its BCE loss.
+For absolute pelvis height error dz and gravity-Z error dg, survival is
+`(1 - sigmoid((dz - 0.25) / 0.02)) * (1 - sigmoid((dg - 0.8) / 0.04))`.
+Failure probability is one minus survival. Keep cumulative differentiable
+survival weights in imagined actor/critic rollouts; real collection keeps the
+hard conditions above. Timeouts and clip completion remain separate boundaries.
 
 Decision (owner, 2026-11-17): the success of motions produced by a Stage 1
 tracker is measured with the contact-aware quality metric
@@ -440,16 +456,25 @@ Use pelvis position, orientation, linear/angular velocity and all 27 joint
 positions/velocities as physical state. This is 67 stored scalars with a
 quaternion orientation. Use an explicit WXYZ quaternion storage convention
 and joint-name order, independent of the previous XYZW implementation.
-Normalize rotations and model orientation changes as tangent-space rotation
-increments composed with the current orientation, not componentwise additions.
+Normalize rotations and integrate orientation with an exponential-map rotation,
+not componentwise quaternion additions.
+
+Decision (owner, 2026-11-17): match official SuperMimic's generalized-coordinate
+prediction before experiments. Predict only 33 velocity deltas: pelvis linear
+and angular velocity changes in the current pelvis frame, followed by 27 joint
+velocity changes. Integrate root position, quaternion and joint position
+analytically with the current velocity plus 0.625 of the delta at dt=0.02 s.
+The coefficient is (decimation+1)/(2*decimation) for our four physics substeps.
+Transport angular velocity into the next pelvis frame when storing it. Do not
+learn pose corrections. This replaces the previous 66-output predictor.
 
 | Component | Selected contract |
 | --- | --- |
-| Dynamics | Deterministic local-frame state-increment predictor, conditioned on executed action and realized physical context |
+| Dynamics | Deterministic 33-output local-frame velocity-delta predictor with analytic pose integration, conditioned on executed action and realized physical context |
 | Kinematics | Differentiable forward kinematics from generalized state; derive tracked link poses and link-origin velocities rather than predicting each link independently |
 | Observation head | Analytic clean observations from state, previous action and calibration context; add sensor noise outside the model |
 | Reward head | Analytic selected reward from state/reference/action, using the same reductions and scale as the simulator |
-| Failure head | Learned failure probability trained on hard physical-failure labels, not timeouts or clip completion; retain its differentiable survival contribution |
+| Termination | Analytic BlinkMimic soft failure probability from predicted pelvis height/tilt errors; no failure network or BCE loss |
 | Critic | Privileged state, realized context, previous action, future reference window, explicit original-global anchor tracking errors, and clip-boundary information |
 
 Keep absolute pelvis pose available for global rewards, but encode dynamics
@@ -461,9 +486,15 @@ replace them with privileged observations. If the chosen MJLab actuator has
 internal dynamical state, include that state in replay/model inputs rather
 than assuming generalized coordinates alone are Markov.
 
-Fit dynamics on the selected 8-step autoregressive windows and failure labels
-with binary cross-entropy. Analytic observation/reward heads have no learned
-head losses. Retain SM's frozen-model-weight BPTT, 32-step imagination and
+Fit dynamics on the selected 8-step autoregressive windows, supervising all
+66 pose/velocity error channels after analytic integration. Fit separate fixed
+standard deviations for the 33 velocity-delta outputs and the 66 full-state
+errors from the initial replay fill, with the existing 1e-4 floor. This retains
+our existing state-loss units rather than importing SuperMimic's Bryson scales.
+Analytic observation/reward/termination heads have no learned head losses.
+Older world-model and optimizer checkpoints are incompatible; start these
+experiments from scratch. Tracker inference dimensions remain unchanged.
+Retain SM's frozen-model-weight BPTT, 32-step imagination and
 imagined lambda-return critic fitting. Exact feature/target normalization and
 relative state-loss scaling remain implementation details to specify and
 validate, not silently inherited paper values.
@@ -472,31 +503,33 @@ validate, not silently inherited paper values.
 
 | Hyperparameter | Selected value | Source |
 | --- | --- | --- |
-| World-model optimizer | Adam | SM Table A.5 |
-| Actor optimizer | Adam | SM Table A.5 |
+| World-model optimizer | Muon on hidden linear weights, Adam on all other parameters | CQ; BlinkMimic-derived |
+| Actor optimizer | Muon on hidden linear weights of encoder and decoder, Adam on all other parameters | CQ; BlinkMimic-derived |
 | Actor Adam betas | 0.9, 0.95 | SM Table A.5 |
 | Critic optimizer | Adam | SM Table A.5 |
-| Initial LR, one GPU | 2e-4 for world model, actor and critic | SM Table A.5 |
-| Initial LR, two GPUs | Square root of 2 times 2e-4 for all three optimizers, approximately 2.828427e-4 | SM Table A.5 |
+| Initial LR, one GPU | 4e-4 base; actor starts at 4 times base, 1.6e-3 | CQ acceptance |
+| Actor multiplier decay | Linear 4 to 1 over 300 updates, triggered at diagnostic episode normalized return ≥ 0.75 or update 1400, whichever comes first | CQ acceptance |
 | LR schedule | Cosine decay to 0.03 times initial LR over 250,000 iterations, then constant | SM Table A.5 |
-| LR floor, one GPU | 6e-6 | Derived from SM |
-| LR floor, two GPUs | Approximately 8.485281e-6 | Derived from SM |
+| Base LR floor, one GPU | 1.2e-5 | Derived from CQ |
 | World-model gradient clipping | Global norm 1.0 | SM Table A.5 |
 | Actor gradient clipping | Global norm 1.0, then elementwise clipping to [-0.1, 0.1] | SM Table A.5 |
 | Critic gradient clipping | Global norm 1.0 | SM Table A.5 |
 | Discount | 0.99 | SM Table A.5 |
 | Lambda-return parameter | 0.95 | SM Table A.5 |
 | Critic target-network EMA | None | SM Section 3.3 |
+| Policy EMA | Decay 0.995, every policy update; use for inference, exports and downstream teachers | CQ acceptance |
 
 PPO ratio clipping, PPO epochs, policy-distribution entropy regularization,
-adaptive-KL learning rates and Muon are not part of this selected actor update.
+adaptive-KL learning rates are not part of this selected actor update.
 Collection action noise is not a learned PPO policy standard deviation.
 
-World-model and critic Adam betas, all Adam epsilons, weight decay,
-initialization, hidden activations and any unreported normalization details are
-not specified by these paper tables. They remain unresolved here, not inherited
-from the current implementation. The paper tabulates one- and two-GPU learning
-rates; extrapolation to other GPU counts is also unresolved.
+Muon excludes each MLP's first and last linear weight, uses no weight decay
+and PyTorch's `match_rms_adamw` LR scaling. Its momentum is 0.95 with Nesterov
+and five Newton-Schulz steps. Adam uses epsilon 1e-8, no weight decay, actor
+betas 0.9/0.95 and world/critic betas 0.9/0.999. These are CQ implementation
+choices, not claims about SuperMimic's paper. The accepted recipe was measured
+on one GPU; multi-GPU LR/batch scaling remains unvalidated. The older
+paper-only recipe used Adam and a 2e-4 base LR and is superseded for Stage 1.
 
 ## Replay, batch sizes and training loop
 
@@ -540,22 +573,30 @@ adaptations, not SuperMimic settings:
 
 - Training updates replay from CUDA graphs. The calculation does not change.
 - The decoder and dynamics MLPs train under bf16 autocast. The encoder, FSQ,
-  critic, failure head, kinematics, rewards and all inference stay FP32.
+  critic, analytic termination, kinematics, rewards and all inference stay FP32.
 - Policy-checkpoint export and its checks run in background processes.
 - Evaluation runs every 500 iterations and the resumable save every 1000.
 
-Every value in the tables above is unchanged. The derivatives' algorithm and
-size changes are not adopted: a 3 x 1024 world model, 5 model batches,
-learning rate 4e-4, a 2048 imagined batch with a 4x policy learning rate,
-Muon, a policy EMA, mirror augmentation, failure-focused and
-evaluation-guided resets, a contact reward, and stale-policy stream overlap.
-They were tuned on 40 LAFAN1 clips. Adopting any of them needs a separate
-decision and a matched comparison on our corpus.
+Decision (owner, 2026-11-19): hard-cut Stage 1 over to the winning CQ recipe.
+The tables above include its accepted LR, optimizer, EMA and reward changes.
+Keep the 3 x 2048 world model, ten model batches and 4096 imagined rollouts.
+Do not retain the experiment registry, alternative combined recipes, reduced
+world widths, optimizer selector or actuator-randomization ablation switch.
+Mirror augmentation and stale-policy stream overlap are not adopted.
+
+CQ's three final EMA policies averaged 97.95% contact-aware quality passes
+across 456 fixed starts on 152 in-corpus clips per seed. The 216 crawl starts
+all passed. Only five unique visible-flight windows existed, four clips per
+seed; CQ passed nine of their 15 seed-window cases. This supports the owner's
+choice, not a held-out generalization or significance claim. Four reconstructed
+reference clips have hashes differing from training; their numerical
+differences remain unmeasured. See the
+[complete contact/flight evaluation](https://ampcode.com/artifacts/stage-1-contact-flight-evaluation-d878df13-5041-4abc-8a72-6b24c272417c).
 
 ## Motion and reset-start sampling
 
-Use SuperMimic's return-based reset sampler. This selects reference motions and
-start points for real simulator episodes; it does not specify replay-window
+Use SuperMimic's return-based reset sampler as CQ's base. This selects reference
+motions and start points for real simulator episodes; it does not specify replay-window
 sampling for model fitting or replay-state sampling for imagination.
 
 | Setting | Selected contract | Source |
@@ -572,12 +613,21 @@ Low return raises sampling priority even without a binary fall. The uniform
 component is uniform over bins, not over motion clips. Longer clips have more
 bins and therefore receive more of that component's probability mass.
 
-Do not replace this with failure-count sampling, per-clip evaluation weights,
-or an additional dataset/clip balancing mixture. The paper does not specify
-the return-estimator update rate, historical-weight decay, initial estimates,
-within-bin start-time distribution, finite-horizon normalization at clip ends
-or timeouts, or distributed statistic aggregation. These remain unresolved;
-the current implementation's choices are not silently adopted.
+CQ then mixes 30% recent-failure focus into that base, followed by 15%
+EMA-probe focus into the result. With nonempty focus this yields 59.5% base,
+25.5% recent and 15% probe. Empty focus falls back to its input distribution.
+Recent failure rates fade by 0.999 per nonempty ending batch, update observed
+bins with 0.9 old + 0.1 mean(failed), and shift sampling one bin earlier
+without crossing clips. Record successful endings too; average duplicate bins.
+Probe counts fade by 0.7 per completed sweep and spread failure weight over
+the failure bin and ten preceding bins of that clip.
+
+Start probe sweeps at update 1000 and every 125 updates thereafter. Use one
+tile per 300 reference frames, a random lead of 200 through 450 frames, a
+frozen EMA snapshot, clean nominal physics and a separate environment. Advance
+20 side steps per training update and apply statistics only after the sweep
+finishes. Complete pending sweeps before resumable saves. Preserve training
+episodes and RNG. Keep focus RNG and counts in resumable state.
 
 ## Physical domain randomization
 
@@ -611,11 +661,20 @@ offset. Do not import Extreme-RGMT's broader
 friction range, pushes or command perturbations along with its four selected
 additional dynamics ranges.
 
-Draw the selected ranges independently and uniformly at episode reset, keeping
-them fixed throughout that episode. Friction and torso mass/COM use per-env
-draws; calibration, motor strength, PD gain and armature use per-actuator
-draws. Use one common scale for an actuator's Kp and Kd. These application
-rules are explicit choices where the source papers leave details unstated.
+Decision (owner, 2026-11-17): match BlinkMimic's randomization lifetimes before
+the Stage 1 experiments. Draw friction and torso COM independently and
+uniformly once per world at environment construction and retain them across
+episode resets. Draw calibration bias, added torso mass, motor strength,
+PD gain and armature independently and uniformly at each episode reset,
+keeping them fixed throughout that episode. Friction and torso mass/COM use
+per-env draws; calibration, motor strength, PD gain and armature use
+per-actuator draws. Use one common scale for an actuator's Kp and Kd. A new
+simulator on native resume gets new startup draws, consistent with restarting
+live episodes rather than restoring them. This supersedes the previous
+all-per-episode lifetime; ranges and context layout are unchanged.
+
+Keep motor strength, PD gain and armature randomization in the default.
+The rejected switch disabling them is not part of CQ.
 
 Keep nominal action scales fixed. Apply the randomized PD gain to the PD
 calculation, clip its torque to nominal effort limits, then multiply by the
@@ -667,7 +726,7 @@ leave training unchanged.
 - `shoe_context` appends the six realized shoe parameters to the world-model
   and critic context (bare is all zeros), normalized over [0, range maximum].
   The decoder does not receive it, as for the other context.
-- Rewards, the SuperMimic failure check, the learned failure head and reset
+- Rewards, the SuperMimic failure check, analytic soft termination and reset
   starts use the reference with its root raised by the shoe's flat-standing
   ankle raise, in real collection and imagination alike. The encoder keeps
   the unchanged reference, as on hardware.
@@ -732,6 +791,21 @@ clips it shared with the basic set. Clip names must be unique across the
 union. All five store the same packed 30 Hz, 27-joint, tree-order layout as
 the 50-hour corpus.
 
+Decision (owner, 2026-11-17): the completed Stage 1 comparison used one
+fixed 10-hour sample from the basic, advanced, floor, getups and crawl datasets
+above, at the current quality-cleaned pinned revisions. Use the same selected
+clips for every arm and seed. Record the exact clip/duration manifest before
+launch. This changes the campaign corpus, not the default preparation CLI.
+Reference-relative orientation and reference-action skip are excluded so all
+decoder reference information still passes through FSQ.
+
+CQ was selected from completed comparisons at seeds 1, 2 and 3 and 20,000
+combined-recipe updates per seed. The campaign scripts and alternative recipe
+definitions are not included in the accepted implementation. The 10-hour
+selection remains reproducible with `gpc-prepare-motions --subset-10h`; its
+conversion caches the per-clip reference contact flags used by CQ. Other
+prepared datasets calibrate missing contacts once at trainer construction.
+
 Decision (owner, 2026-11-06): from here on, every stage trains on all of the
 data, with no held-out split. Evaluation clips and starting states come from
 the training corpus. Runs before this decision (Stage 1, Stage 1.5
@@ -766,6 +840,15 @@ mandatory runtime validation; do not implement it as a committed unit test.
 Numeric acceptance gates and the quick-run budget remain open.
 
 ## Miniverse metrics and checkpoint telemetry
+
+**Owner exception, 2026-11-18:** Disable all Miniverse integration for the
+remaining Stage 1 ablation campaign, including run creation, metric uploads,
+source bundles and checkpoint publication. Use `--no-miniverse`, persist that
+mode in `offline.json`, and retain local metrics, provenance, preservation
+records and native policy/resume checkpoints. Preserve existing remote-run
+bindings and undelivered spools without retrying them. Miniverse availability
+or metric acknowledgements must not gate this campaign's completion or the
+combined recipes. Training configurations, seeds and evaluation stay frozen.
 
 These requirements apply to every stage and every training run, including
 smoke, quick-validation and comparison runs. Implement them with the

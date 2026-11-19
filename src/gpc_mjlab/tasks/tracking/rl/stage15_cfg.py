@@ -17,7 +17,17 @@ from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 
 # Stage 1 fields that define the tracker, critic or reward contract. They must
 # equal the initializing Stage 1 checkpoint's values.
-CONTRACT_FIELDS = ("action_clip", "value_horizon_frames", "gamma", "lam", "episode_seconds")
+CONTRACT_FIELDS = (
+  "action_clip",
+  "value_horizon_frames",
+  "gamma",
+  "lam",
+  "episode_seconds",
+  "reference_offsets",
+  "reward_scale",
+  "reward_anchor",
+  "contact_weight",
+)
 
 
 @dataclass

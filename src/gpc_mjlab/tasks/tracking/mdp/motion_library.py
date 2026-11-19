@@ -3,6 +3,7 @@
 Prepared format (one directory):
   qpos.npy  (T, 34) float32: pelvis pos (3), WXYZ quat (4), 27 joints (action order)
   qvel.npy  (T, 33) float32: pelvis lin vel world (3), ang vel body (3), 27 joint vel
+  contacts.npy  optional (T, 2) float32: per-clip calibrated left/right reference contacts
   clips.json: per clip name, group, split, offset, frames, category and source ids
   manifest.json: corpus revision, checksums, rates, layout, split rule and totals
 
@@ -107,6 +108,12 @@ class MotionLibrary:
     self.device = device
     self.qpos = torch.from_numpy(np.ascontiguousarray(qpos[rows])).to(device)
     self.qvel = torch.from_numpy(np.ascontiguousarray(qvel[rows])).to(device)
+    self.contacts = None
+    if (directory / "contacts.npy").exists():
+      contacts = np.load(directory / "contacts.npy", mmap_mode="r")
+      if contacts.shape != (qpos.shape[0], 2) or contacts.dtype != np.float32:
+        raise ValueError("contacts.npy must be float32 (qpos rows, 2)")
+      self.contacts = torch.from_numpy(np.ascontiguousarray(contacts[rows])).to(device)
     lengths = torch.tensor([c["frames"] for c in clips], dtype=torch.long)
     self.lengths = lengths.to(device)
     self.offsets = torch.cat([torch.zeros(1, dtype=torch.long), lengths.cumsum(0)[:-1]]).to(device)

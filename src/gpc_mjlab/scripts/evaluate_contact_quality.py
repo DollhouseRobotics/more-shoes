@@ -27,6 +27,7 @@ import mujoco
 import numpy as np
 import torch
 
+from gpc_mjlab.rl.networks import tracker_weights
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ
 
 CHUNK = 16  # each MjData holds a 15 MB arena
@@ -65,7 +66,14 @@ def windows_for(clips: list[dict], patterns: list[str], seconds: float) -> list:
 _W: dict = {}
 
 
-def _init(motions: str, names: list[str], tracker_state: dict, xml: str, clip_v: float):
+def _init(
+  motions: str,
+  names: list[str],
+  tracker_state: dict,
+  xml: str,
+  clip_v: float,
+  reference_offsets: tuple[int, ...],
+):
   from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
   from gpc_mjlab.rl.networks import Tracker
   from gpc_mjlab.tasks.tracking.mdp import observations as O
@@ -86,6 +94,7 @@ def _init(motions: str, names: list[str], tracker_state: dict, xml: str, clip_v:
     model=model,
     geometry=CQ.Geometry(model),
     action_clip=clip_v,
+    reference_offsets=reference_offsets,
   )
 
 
@@ -94,7 +103,15 @@ def _run(chunk: list, states_dir: str) -> list[dict]:
 
   w = _W
   rows = []
-  for r in CQ.rollout(w["model"], w["lib"], chunk, w["tracker"], w["kin_torso"], w["action_clip"]):
+  for r in CQ.rollout(
+    w["model"],
+    w["lib"],
+    chunk,
+    w["tracker"],
+    w["kin_torso"],
+    w["action_clip"],
+    w["reference_offsets"],
+  ):
     q = CQ.quality(w["kin"], w["geometry"], r["robot"], r["ref"])
     key = f"{r['clip']}:{r['start']}"
     np.savez_compressed(
@@ -128,7 +145,14 @@ def evaluate(args) -> None:
   xml = embodiment(args.out)
   names = sorted({w[0] for w in todo})
   chunks = [todo[i : i + CHUNK] for i in range(0, len(todo), CHUNK)]
-  init = (str(args.motions), names, state["tracker"], str(xml), state["cfg"]["action_clip"])
+  init = (
+    str(args.motions),
+    names,
+    tracker_weights(state),
+    str(xml),
+    state["cfg"]["action_clip"],
+    tuple(state["cfg"].get("reference_offsets", range(1, 11))),
+  )
   with done_path.open("a") as f:
     if args.workers <= 1:
       _init(*init)

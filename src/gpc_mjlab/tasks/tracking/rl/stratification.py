@@ -32,6 +32,7 @@ from pathlib import Path
 
 import torch
 
+from gpc_mjlab.rl.networks import tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import rewards as R
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
@@ -81,6 +82,7 @@ def freeze_stage1(source: Path, out: Path) -> dict:
     "stage": "1",
     "source": {"path": str(Path(source).resolve()), "sha256": E.sha256(source)},
   }
+  frozen["ema"] = state.get("ema")
   out.parent.mkdir(parents=True, exist_ok=True)
   tmp = out.with_suffix(".tmp")
   torch.save(frozen, tmp)
@@ -89,7 +91,7 @@ def freeze_stage1(source: Path, out: Path) -> dict:
     "path": str(out),
     "sha256": E.sha256(out),
     "iteration": int(frozen["iteration"]),
-    "tracker_digest": state_digest(frozen["tracker"]),
+    "tracker_digest": state_digest(tracker_weights(frozen)),
     "source": frozen["source"],
   }
 

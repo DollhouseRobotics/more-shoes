@@ -15,6 +15,7 @@ import gc
 import hashlib
 import importlib.metadata as md
 import json
+import math
 import os
 import platform
 import subprocess
@@ -27,7 +28,7 @@ from pathlib import Path
 import torch
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-from gpc_mjlab.rl.networks import Tracker
+from gpc_mjlab.rl.networks import Tracker, tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
@@ -59,6 +60,10 @@ def provenance(cfg: Stage1Cfg, motions: Path | None, device: str, examples: list
       "cuda": torch.version.cuda,
     }
   lock = REPO_ROOT / "uv.lock"
+  source = hashlib.sha256()
+  for path in sorted((REPO_ROOT / "src").rglob("*.py")):
+    source.update(str(path.relative_to(REPO_ROOT)).encode() + b"\0")
+    source.update(path.read_bytes() + b"\0")
   return {
     "stage": "1",
     "cfg": cfg.to_dict(),
@@ -66,6 +71,7 @@ def provenance(cfg: Stage1Cfg, motions: Path | None, device: str, examples: list
     "code": {
       "git_commit": _git("rev-parse", "HEAD"),
       "git_dirty": bool(_git("status", "--porcelain", "--", "src", "pyproject.toml", "uv.lock")),
+      "python_source_sha256": source.hexdigest(),
       "uv_lock_sha256": E.sha256(lock) if lock.exists() else None,
     },
     "dependencies": {
@@ -108,6 +114,7 @@ def provenance(cfg: Stage1Cfg, motions: Path | None, device: str, examples: list
     },
     "hardware": hw,
     "examples": examples,
+    "evaluation_manifest_sha256": E.sha256(Path(cfg.eval_manifest)) if cfg.eval_manifest else None,
   }
 
 
@@ -131,6 +138,7 @@ def export_policy_checkpoint(
   iteration: int,
   native: str,
   native_sha256: str,
+  reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
 ) -> tuple[dict, dict]:
   """Export, parity-, closed-loop- and standing-check one saved tracker.
 
@@ -145,7 +153,7 @@ def export_policy_checkpoint(
   for k in (kin, kin_torso):
     k.requires_grad_(False)
   examples = MotionLibrary(Path(motions), "cpu", clip_names=example_names)
-  graph = E.InferenceGraph(tracker, kin_torso, examples, action_clip)
+  graph = E.InferenceGraph(tracker, kin_torso, examples, action_clip, reference_offsets)
   it = iteration
   out = run_dir_p / "exports" / f"iter_{it:07d}"
   info = E.build_bundle(
@@ -176,7 +184,9 @@ def export_policy_checkpoint(
       )
     )
   parity = E.parity(graph, Path(info["onnx"]), samples)
-  loop = E.closed_loop_check(out, examples, tracker, kin, kin_torso)
+  loop = E.closed_loop_check(
+    out, examples, tracker, kin, kin_torso, reference_offsets=reference_offsets
+  )
   standing = [
     S.standing_check(
       out / "embodiment" / "robot.xml", standing_poses, tracker, kin_torso, action_clip, noisy
@@ -211,7 +221,16 @@ def export_policy_checkpoint(
 
 
 class Stage1Run:
-  def __init__(self, cfg: Stage1Cfg, motions: Path, run_dir: Path, device: str, name: str):
+  def __init__(
+    self,
+    cfg: Stage1Cfg,
+    motions: Path,
+    run_dir: Path,
+    device: str,
+    name: str,
+    offline: bool = False,
+  ):
+    self.offline = offline or (Path(run_dir) / "offline.json").exists()
     self.cfg, self.motions, self.run_dir, self.device = cfg, Path(motions), Path(run_dir), device
     self.run_dir.mkdir(parents=True, exist_ok=True)
     self.job_id = name
@@ -219,14 +238,20 @@ class Stage1Run:
     self.examples_names = list(cfg.example_clips) or E.select_examples(self.motions)
     self.examples = MotionLibrary(self.motions, "cpu", clip_names=self.examples_names)
     self.standing_poses = self._standing_poses()
-    self.binding_path = self.run_dir / "miniverse.json"
+    self.binding_path = self.run_dir / ("offline.json" if self.offline else "miniverse.json")
     self.binding = self._bind_miniverse()
-    self.telemetry = Telemetry(self.run_dir, f"gpc-mjlab stage1 {self.job_id}")
-    self.publisher = CheckpointPublisher(self.run_dir, self.telemetry.run)
+    self.telemetry = Telemetry(
+      self.run_dir, f"gpc-mjlab stage1 {self.job_id}", enabled=not self.offline
+    )
+    self.publisher = (
+      CheckpointPublisher(self.run_dir, self.telemetry.run)
+      if self.telemetry.run is not None
+      else None
+    )
     # Exports, parity, the native closed loop and the standing check take CPU
     # minutes; background processes run them while training continues.
     self.exporter: ProcessPoolExecutor | None = None
-    if cfg.export_workers > 0:
+    if self.publisher is not None and cfg.export_workers > 0:
       self.exporter = ProcessPoolExecutor(
         cfg.export_workers, mp_context=CTX, initializer=export_worker_init, initargs=(2,)
       )
@@ -242,9 +267,27 @@ class Stage1Run:
   # --- Miniverse binding --------------------------------------------------
   def _graph(self) -> E.InferenceGraph:
     t = self.trainer
-    return E.InferenceGraph(t.tracker, t.kin_torso, self.examples, self.cfg.action_clip)
+    return E.InferenceGraph(
+      t.ema if t.ema is not None else t.tracker,
+      t.kin_torso,
+      self.examples,
+      self.cfg.action_clip,
+      self.cfg.reference_offsets,
+    )
 
   def _bind_miniverse(self) -> dict:
+    if self.offline:
+      if self.binding_path.exists():
+        return json.loads(self.binding_path.read_text())
+      binding = {
+        "run_id": None,
+        "bundle_id": None,
+        "source_revision": None,
+        "provenance": provenance(self.cfg, self.motions, self.device, self.examples_names),
+        "created": time.time(),
+      }
+      self.binding_path.write_text(json.dumps(binding, indent=2))
+      return binding
     if self.binding_path.exists():
       return json.loads(self.binding_path.read_text())
     prov = provenance(self.cfg, self.motions, self.device, self.examples_names)
@@ -277,6 +320,10 @@ class Stage1Run:
 
   # --- checkpoints ------------------------------------------------------------
   def save_resumable(self) -> None:
+    # Finish, rather than discard/restart, a separate-env EMA sweep. This adds
+    # checkpoint-boundary time but avoids serializing partial probe simulator state.
+    while getattr(self.trainer, "probe_state", None) is not None:
+      self.trainer.probe_tick()
     path = self.run_dir / "resume.pt"
     tmp = path.with_suffix(".tmp")
     torch.save(self.trainer.resumable_state(), tmp)
@@ -289,18 +336,21 @@ class Stage1Run:
     native = self.run_dir / "checkpoints" / f"policy_{it:07d}.pt"
     native.parent.mkdir(exist_ok=True)
     torch.save(t.policy_state(), native)
-    self._submit_export(native, t.tracker.state_dict(), it)
+    if self.publisher is not None:
+      self._submit_export(native, (t.ema if t.ema is not None else t.tracker).state_dict(), it)
 
   def resubmit_unexported(self) -> None:
     """Export native checkpoints up to the resumed iteration that never reached
     the publication ledger, such as one whose background export was
     interrupted with the process. Later ones are retrained and re-saved."""
+    if self.publisher is None:
+      return
     known = {e["step"] for e in self.publisher.ledger}
     for native in sorted((self.run_dir / "checkpoints").glob("policy_*.pt")):
       state = torch.load(native, map_location="cpu", weights_only=False)
       if state["iteration"] <= self.trainer.iteration and state["iteration"] not in known:
         print(f"[export] resubmitting unpublished {native.name}", flush=True)
-        self._submit_export(native, state["tracker"], state["iteration"])
+        self._submit_export(native, tracker_weights(state), state["iteration"])
 
   def _submit_export(self, native: Path, tracker_state: dict, it: int) -> None:
     args = (
@@ -315,6 +365,7 @@ class Stage1Run:
       it,
       str(native),
       E.sha256(native),
+      self.cfg.reference_offsets,
     )
     if self.exporter is None:
       self._finish_export(*export_policy_checkpoint(*args))
@@ -322,6 +373,7 @@ class Stage1Run:
       self.exports.append(self.exporter.submit(export_policy_checkpoint, *args))
 
   def _finish_export(self, record: dict, metrics: dict) -> None:
+    assert self.publisher is not None
     self.publisher.submit(record)
     self.log(metrics, record["step"])
 
@@ -333,7 +385,11 @@ class Stage1Run:
 
   # --- loop ---------------------------------------------------------------------
   def log(self, metrics: dict, step: int) -> None:
-    self.telemetry.log(metrics | self.publisher.summary(), step)
+    metrics = metrics | (self.publisher.summary() if self.publisher is not None else {})
+    nonfinite = {k: v for k, v in metrics.items() if not math.isfinite(v)}
+    if nonfinite:
+      raise FloatingPointError(f"nonfinite Stage 1 metrics at step {step}: {nonfinite}")
+    self.telemetry.log(metrics, step)
 
   def evaluate(self) -> None:
     t = self.trainer
@@ -365,16 +421,41 @@ class Stage1Run:
     )
 
   def run(self, iterations: int) -> None:
+    self._state_ready = False
+    try:
+      self._run(iterations)
+    except BaseException:
+      # Preserve the original failure, even if disk or telemetry cleanup fails.
+      cleanups = [("telemetry close", self.telemetry.close)]
+      if self._state_ready:
+        cleanups.insert(0, ("native resume save", self.save_resumable))
+      for label, cleanup in cleanups:
+        try:
+          cleanup()
+        except BaseException as error:
+          print(f"[shutdown] {label} failed: {error!r}", file=sys.stderr, flush=True)
+      if self.exporter is not None:
+        try:
+          self.exporter.shutdown(wait=False, cancel_futures=True)
+        except BaseException as error:
+          print(f"[shutdown] exporter cleanup failed: {error!r}", file=sys.stderr, flush=True)
+      raise
+    else:
+      self.telemetry.close()
+
+  def _run(self, iterations: int) -> None:
     cfg, t = self.cfg, self.trainer
     resume = self.run_dir / "resume.pt"
     if resume.exists():
       t.load_resumable(torch.load(resume, map_location=self.device, weights_only=False))
+      self._state_ready = True
       print(f"[resume] iteration {t.iteration}, replay {t.replay.count}", flush=True)
       self.resubmit_unexported()
     else:
       if cfg.init_from:  # fine-tune start; replay refills by collection
         t.load_init(torch.load(cfg.init_from, map_location=self.device, weights_only=False))
         print(f"[init] {cfg.init_from} at iteration {t.iteration}", flush=True)
+      self._state_ready = True
       t0 = time.time()
       t.initial_fill()
       self.log(t.pop_stats() | {"time/initial_fill_s": time.time() - t0}, t.iteration)
@@ -416,8 +497,8 @@ class Stage1Run:
     self.drain_exports(wait=True)
     if self.exporter is not None:
       self.exporter.shutdown()
-    self.log(self.publisher.summary(), t.iteration)
-    self.telemetry.close()
+    if self.publisher is not None:
+      self.log(self.publisher.summary(), t.iteration)
 
 
 def parse_overrides(pairs: list[str]) -> dict:
@@ -428,6 +509,10 @@ def parse_overrides(pairs: list[str]) -> dict:
     if key not in types:
       raise KeyError(f"unknown Stage1Cfg field {key}")
     out[key] = tuple(value.split(",")) if key == "example_clips" else json.loads(value)
+    if key == "reference_offsets":
+      if not isinstance(out[key], list) or any(type(v) is not int for v in out[key]):
+        raise ValueError("reference_offsets must be a JSON integer array")
+      out[key] = tuple(out[key])
   return out
 
 

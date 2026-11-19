@@ -33,7 +33,7 @@ from pathlib import Path
 
 import torch
 
-from gpc_mjlab.rl.networks import Tracker
+from gpc_mjlab.rl.networks import Tracker, tracker_weights
 from gpc_mjlab.scripts.evaluate_stage1 import snapshot
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
@@ -50,7 +50,7 @@ def full_corpus(args, cfg, strat: Path) -> None:
   proto = manifest["protocol"]
   state = torch.load(args.checkpoint, map_location=args.device, weights_only=False)
   tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA).to(args.device)
-  tracker.load_state_dict(state["tracker"])
+  tracker.load_state_dict(tracker_weights(state))
   tracker.eval().requires_grad_(False)
   clips = manifest["clips"]
   lib = MotionLibrary(strat.parent / "library", args.device, clip_names=[c["name"] for c in clips])

@@ -34,10 +34,9 @@ from pathlib import Path
 import torch
 
 from gpc_mjlab.rl import state_increments as SI
-from gpc_mjlab.rl.networks import Critic, Tracker, WorldModel
+from gpc_mjlab.rl.networks import Critic, Tracker, WorldModel, tracker_weights
 from gpc_mjlab.rl.replay import Replay
 from gpc_mjlab.tasks.tracking.mdp import observations as O
-from gpc_mjlab.tasks.tracking.mdp import rewards as R
 from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
 from gpc_mjlab.tasks.tracking.mdp.events import CONTEXT_DIM
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
@@ -67,6 +66,8 @@ def stage1_cfg(d: dict) -> Stage1Cfg:
   d = {k: v for k, v in d.items() if k in names}
   d["actor_betas"] = tuple(d["actor_betas"])
   d["example_clips"] = tuple(d.get("example_clips", ()))
+  if "reference_offsets" in d:
+    d["reference_offsets"] = tuple(d["reference_offsets"])
   return Stage1Cfg(**d)
 
 
@@ -178,6 +179,9 @@ class Stage15Trainer(Stage1Trainer):
       kin_torso=self.kin_torso,
       gamma=cfg.gamma,
       episode_steps=steps,
+      reference_offsets=cfg.reference_offsets,
+      reward_scale=cfg.reward_scale,
+      reward_anchor=cfg.reward_anchor,
     )
     groups = S.evaluation_groups(manifest, cfg.eval_clips_per_group)
     self.eval_groups = [(k, len(v)) for k, v in groups.items() if v]
@@ -192,27 +196,30 @@ class Stage15Trainer(Stage1Trainer):
       self.kin_torso,
       cfg.gamma,
       int(self.eval_lib.lengths.max()),  # no timeout before clip completion
+      reference_offsets=cfg.reference_offsets,
     )
 
     self.tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA).to(device)
     self.world = WorldModel(
-      O.LOCAL_STATE_DIM, NA, CONTEXT_DIM, SI.INCREMENT_DIM, R.FAILURE_FEATURE_DIM
+      O.LOCAL_STATE_DIM, NA, CONTEXT_DIM, SI.INCREMENT_DIM, SI.STATE_ERROR_DIM
     ).to(device)
     self.critic = Critic(CRITIC_DIM).to(device)
     self.tracker.load_state_dict(state["tracker"])
     self.world.load_state_dict(state["world"])
     self.critic.load_state_dict(state["critic"])
+    self.critic.VALUE_SCALE = 100.0 * cfg.reward_scale
     self.teacher = copy.deepcopy(self.tracker).eval().requires_grad_(False)
+    self.teacher.load_state_dict(tracker_weights(state))
     self.teacher_digest = S.state_digest(self.teacher.state_dict())
     if self.teacher_digest != manifest["init"]["tracker_digest"]:
       raise ValueError("Stage 1 tracker differs from the stratified tracker")
-    self.opt_world = torch.optim.Adam(self.world.parameters(), lr=cfg.lr)
-    self.opt_actor = torch.optim.Adam(self.tracker.parameters(), lr=cfg.lr, betas=cfg.actor_betas)
-    self.opt_critic = torch.optim.Adam(self.critic.parameters(), lr=cfg.lr)
+    self.init_optimizers()
     if not cfg.reset_optimizers:
       self.opt_world.load_state_dict(state["opt_world"])
       self.opt_actor.load_state_dict(state["opt_actor"])
       self.opt_critic.load_state_dict(state["opt_critic"])
+    self.ema = copy.deepcopy(self.tracker).eval().requires_grad_(False)
+    self.ema.load_state_dict(tracker_weights(state))
     del state
     self.replay = Replay(cfg.replay_capacity, self.n_acq, device)  # acquisition
     self.replay_con = Replay(cfg.replay_capacity, self.n_con, device)
@@ -224,6 +231,9 @@ class Stage15Trainer(Stage1Trainer):
     self.normalizers_fitted = True  # Stage 1 normalizers are kept, never refitted
     self.baseline: dict | None = None
     self.stats: dict[str, list[float]] = {}
+    self.ema_updates, self.lr_decay_at = 0, None
+    self.init_reference_contacts()
+    self.probe_env, self.probe_state = None, None
     self.identity = {
       "init_sha256": init_sha,
       "init_path": str(init),
@@ -314,8 +324,8 @@ class Stage15Trainer(Stage1Trainer):
       wa = self.replay.window(*self.replay.sample_windows(n_a, W), W)
       wc = self.replay_con.window(*self.replay_con.sample_windows(B - n_a, W), W)
       w = {k: torch.cat((wa[k], wc[k])) for k in wa}
-      state_loss, fail_loss, _ = self.model_rollout(w, W)
-      loss = (state_loss + fail_loss).mean()
+      state_loss, _ = self.model_rollout(w, W)
+      loss = state_loss.mean()
       self.opt_world.zero_grad(set_to_none=True)
       loss.backward()
       gn = torch.nn.utils.clip_grad_norm_(self.world.parameters(), cfg.grad_clip_norm)
@@ -324,7 +334,6 @@ class Stage15Trainer(Stage1Trainer):
       **{
         "model/loss": loss.item(),
         "model/state_loss": state_loss.mean().item(),
-        "model/failure_bce": fail_loss.mean().item(),
         "model/acq/state_loss": state_loss[:n_a].mean().item(),
         "model/con/state_loss": state_loss[n_a:].mean().item(),
         "model/grad_norm": gn.item(),
@@ -341,7 +350,7 @@ class Stage15Trainer(Stage1Trainer):
     encodes the reference with its own encoder; codes are not matched."""
     st = self.replay_con.sample_starts(self.cfg.consolidation_batch, O.HISTORY)
     clip, frame = st["clip"].long(), st["frame"].long()
-    ref_now, fut = reference_window(self.lib, clip, frame)
+    ref_now, fut = reference_window(self.lib, clip, frame, self.cfg.reference_offsets)
     features = O.encoder_features(self.kin_torso, st["state"], ref_now, fut)
     history = st["history"].reshape(len(clip), -1)
     with torch.no_grad():
