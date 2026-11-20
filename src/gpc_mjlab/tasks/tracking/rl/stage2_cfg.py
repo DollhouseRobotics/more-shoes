@@ -35,7 +35,7 @@ class Stage2Cfg:
   mini_epochs: int = 1  # one shuffled pass
   action_noise_std: float = 1e-4  # executed collection noise, normalized units
   eval_interval: int = 200  # iterations
-  latest_interval: int = 10  # resumable + latest inference state
+  latest_interval: int = 1000  # resumable + latest inference state (owner, 2026-11-20; GPC-code 10)
   checkpoint_interval: int = 1000  # numbered policy checkpoint, exported and published
   max_transitions: int = 10_000_000_000_000  # GPC launcher ceiling, never a budget
   top_p: float = 0.9

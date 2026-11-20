@@ -1137,7 +1137,7 @@ KL scheduler or model-based imagination is part of this prior-training loss.
 | Collection action noise | Independent zero-mean Gaussian, standard deviation 0.0001 per normalized action dimension | GPC-code; replaces Stage 1's 0.1 only for Stage 2 collection |
 | Data storage | Fresh rollout buffer per iteration; no persistent replay | GPC-code |
 | Evaluation interval | Every 200 rollout-and-optimization iterations | GPC-code |
-| Latest checkpoint interval | Every 10 rollout-and-optimization iterations; also export inference checkpoint | GPC-code |
+| Latest checkpoint interval | Every 1000 rollout-and-optimization iterations; also export inference checkpoint | Owner decision 2026-11-20; GPC-code uses 10 |
 | Numbered checkpoint interval | Every 1000 rollout-and-optimization iterations | Inherited GPC-code default |
 | Launcher maximum steps | 10000000000000 aggregate environment transitions | GPC-code CLI ceiling, not a selected full-training duration |
 
@@ -1212,6 +1212,11 @@ adaptations, not Robo-GPC or GPC-code settings.
 - The latest-checkpoint interval is 200 iterations for that run instead of
   GPC-code's 10, because each exported checkpoint takes about four CPU
   minutes and a 70 MB upload. Numbered checkpoints stay at 1000.
+- Owner decision, 2026-11-20: the default latest-checkpoint interval is 1000,
+  the numbered interval. At 200 on one RTX 5090 each save and export cost
+  about 1.5 s per 200 iterations (about 0.5% of wall time) and about 400 MB of
+  disk, so disk filled at about 3.5% of 200 GB an hour. A crash now loses up
+  to 1000 iterations. Stored run configurations keep their own interval.
 
 ### Prior quality evaluation
 

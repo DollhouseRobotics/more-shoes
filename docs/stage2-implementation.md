@@ -127,7 +127,7 @@ A run directory refuses a different teacher on resume.
 
 ### Checkpoints, resume and Miniverse
 
-- Every `latest_interval` (10) iterations: `resume.pt` (prior with
+- Every `latest_interval` (1000 since 2026-11-20; GPC-code's 10 before) iterations: `resume.pt` (prior with
   observation statistics, AdamW state, sampler, RNG, counters, teacher
   identity) and `checkpoints/latest.pt` (inference state). The latest policy
   is exported, parity/closed-loop checked and published to Miniverse at that
