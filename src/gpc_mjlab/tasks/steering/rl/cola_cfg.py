@@ -70,6 +70,16 @@ class RlftCfg:
 
 @dataclass
 class ColaCfg(RlftCfg):
+  # --- Decision (owner, 2026-11-20): fast joystick recipe -------------------
+  # G1 gpc used actor LR 1e-4, 32-step rollouts and 4096 minibatches; stored
+  # configurations keep their values (docs/rlft-implementation.md, "Speed
+  # experiments").
+  actor_lr: float = 1e-3
+  rollout_steps: int = 16
+  minibatch_size: int = 2048
+  bf16_prior: bool = True
+  fused_base: bool = True
+  compile: bool = True
   # --- Source: commands ---------------------------------------------------
   speed_min: float = 0.2
   speed_max: float = 1.5

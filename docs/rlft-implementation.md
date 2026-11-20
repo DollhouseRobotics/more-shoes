@@ -81,9 +81,12 @@ implementation (`DollhouseRobotics/g1-gpc@774eba3`,
 | Key/value-cached sampling, rollout base logits reused in PPO | 4.28 | 5.72 | 10.0 |
 | Explicit matmul attention (PyTorch's FP32 memory-efficient kernel took 53% of rollout GPU time on these ≤4-position sequences) | 2.64 | 4.02 | 6.7 |
 
-  `torch.compile` was tried and not adopted: the compiled rollout step was
-  slower (80 vs 55 ms) and the compiled PPO step (44 vs 58 ms) would put
-  rollout and replay log-probabilities on different numeric paths.
+  `torch.compile` was tried and not adopted at the time: the compiled rollout
+  step was slower (80 vs 55 ms) and the compiled PPO step (44 vs 58 ms) would
+  put rollout and replay log-probabilities on different numeric paths. The
+  2026-11-20 `compile` option compiles only PPO's logits and statistics, with
+  the rollout step replayed from a CUDA graph; the measured log-ratio noise is
+  under "Speed experiments".
 - With TF32 the cached sampler's adapted logits differ from teacher-forced
   logits by at most 5e-3 (1.4e-5 in FP32), which bounds the rollout/replay
   log-ratio noise far inside the 0.2 PPO clip.
@@ -485,3 +488,187 @@ Hosts: Vast 60160865 ran 03:51–10:28 UTC at $0.48/h, about $3.2. Vast
 60161232 ran 04:00–07:20 UTC at $0.51/h, about $1.7. A third rental,
 60160870, refused SSH and was destroyed within minutes. The total was
 about $5. All three hosts are destroyed.
+
+## Speed experiments (2026-11-20)
+
+The owner asked how to make joystick RLFT training much faster, using the
+newest Stage 2 checkpoint rather than the committed 23000 prior.
+
+- Prior: `stage2-full-4ds-20261120` numbered checkpoint 17000
+  (`policy_0017000.pt`, sha256 `8481e0d1…1c56`). Width 1024, four-dataset
+  union with bones-advanced, `bf16_linears`, fused attention, trained at
+  `e5daaa4` on the CQ Stage 1 tracker. That run was still training, so this is
+  not a plateaued prior.
+- Code: `6489b43` plus the uncommitted throughput options below. Each run
+  directory recorded its working-tree diff (`code.patch`). The `opt-*` runs
+  predate `compile` and the CUDA graphs.
+- Task: the idle-gaze joystick task with its default rewards, seed 1729
+  unless noted (`seed=2`), and the usual evaluation (128 envs, 400 steps, seed
+  99173, every 100 iterations).
+- Hosts: Vast 61700574 (1 × RTX 4090, EPYC 7742, $0.37/h), 61700577 and
+  61705246 (1 × RTX 5090 each, Ryzen 7800X3D, $0.49/h), and 61704494
+  (4 × RTX 5090, EPYC 7742, $2.12/h), which ran four runs side by side, so its
+  s/iteration figures are slower than on a dedicated GPU. Miniverse ran
+  locally on each host (`miniverse serve`, tunnelled to orb portals). All four
+  hosts are destroyed; small records (configs, metrics, ledgers, export
+  reports, logs, sha256) are kept outside Git.
+
+### Where the time went
+
+Original code, RTX 5090 (61705246), 4096 envs × 32 steps: 5.11 s/iteration,
+of which collection took 2.37 s and PPO 2.74 s. The breakdown:
+
+- PPO: the teacher-forced logits are 64 % of it. The TF32 transformer Linears
+  are the largest kernels.
+- Collection: one step costs 28.5 ms of host time. Of that, 12.3 ms is the
+  MJLab step and 10.0 ms is the Python forward-kinematics loop, about 700
+  launches of tiny kernels. The policy pass, plus a second teacher-forced
+  pass for the base logits, costs about 42 ms per step.
+
+### Throughput options
+
+All three are on by default for the joystick task (`ColaCfg`, owner decision
+2026-11-20) and off in `RlftCfg`. Stored configurations that predate them
+resume with them off (`RlftCfg.stored_defaults`).
+
+| Option | Change |
+| --- | --- |
+| `fused_base` | The rollout draws adapted tokens and evaluates the frozen base in the same key/value-cached pass: both share the first block, and later blocks run the adapted and base rows as one batch. PPO reuses the stored first-block output instead of recomputing it |
+| `bf16_prior` | The frozen transformer and head Linears run from BF16 weight copies with FP32 accumulation and FP32 output, in rollout and PPO alike. The feed-forward hidden activation is BF16. LayerNorm, attention scores and values, residuals, embeddings, adapters, critic and decoder stay FP32. Export and parity checks build an FP32 policy (`__getstate__` drops the copies) |
+| `compile` | `torch.compile` of PPO's teacher-forced logits and of the token statistics. The BF16 GEMM is a `torch.library` custom op, because Inductor cannot lower `addmm` with `out_dtype` |
+
+These are always on:
+
+- The CUDA policy step (sampling, base, statistics, decode) and the
+  gaze-body kinematics are each replayed from a CUDA graph. Scratch probes
+  found the graph outputs bitwise equal to eager execution after in-place
+  adapter updates, and the kinematics bitwise equal too.
+- The base log-probabilities are stored once instead of the base logits.
+- The entropy's backward is skipped while `entropy_coefficient` is 0.
+
+| Original code → change (5090, 4096 × 32) | s/iteration |
+| --- | --- |
+| `6489b43` | 5.11 |
+| + `fused_base` | 4.61 |
+| + `bf16_prior` | 3.77 |
+| + CUDA graphs | 3.42 |
+| + `compile` | 2.94 |
+
+That is 1.74× per transition. On the 4090 (61700574) the same options gave
+4.27 s/iteration, against 7.75 s for the original code.
+
+Numerics: a scratch probe used real steering inputs with nonzero adapters.
+Rollout-to-replay log-ratio noise was:
+
+| Precision | Mean | Max |
+| --- | --- | --- |
+| TF32 | 9.6e-4 | 6.3e-3 |
+| TF32 with `fused_base` | 2.2e-4 | 2.1e-3 |
+| BF16 | 7.3e-3 | 3.9e-2 |
+| BF16 with `fused_base` | 3.2e-3 | 3.0e-2 |
+| BF16, compiled replay | 4.4e-3 | 4.0e-2 |
+
+The compiled case's approximate update KL was 1.6e-5, against the 0.03
+early stop. The actor-gradient error against FP32 was 0.7 % for TF32 and
+2.3 % for BF16. Splitting the batch in half changes the gradient by about
+200 %, so both errors are far below sampling noise.
+
+### Optimization settings
+
+Speed per iteration was only half the gain. Under the source recipe the
+adapters moved slowly: `approx_update_kl` was about 0.002 and the clip
+fraction about 1 %, against the 0.03 early-stop target. All runs below used
+the throughput options. The reference used neither the options nor the
+setting changes.
+
+| Run | Changes from the source recipe | Wall s/iteration | Eval reward ≥ 2.75 | ≥ 3.0 | ≥ 3.5 | Last eval: reward, success, velocity error, facing error |
+| --- | --- | --- | --- | --- | --- | --- |
+| `ref-base` (4090, original code) | none | 7.98 | it 400, 53 min | – | – | it 500: 2.770, 0.469, 0.57 m/s, 0.21 rad |
+| `opt-base` | none | 3.96* | it 400, 26 min | – | – | it 400: 2.750, 0.453, 0.57, 0.25 |
+| `opt-lr3e-4` | actor LR 3e-4 | 3.92* | it 200 | it 300 | – | it 300: 3.010, 0.469, 0.51, 0.25 |
+| `opt-lr1e-3` | actor LR 1e-3 | 3.97* | it 100 | it 200 | it 600, 39 min | it 600: 3.510, 0.656, 0.34, 0.24 |
+| `fast-lr3e-3` | actor LR 3e-3 | 3.08 | it 100 | it 200 | it 600, 31 min | it 700: 3.532, 0.641, 0.33, 0.24 |
+| **`fast-lr1e-3-r16`** | **actor LR 1e-3, 16-step rollouts, minibatch 2048** | **1.61** | **it 200, 5 min** | **it 300, 8 min** | **it 900, 24 min** | **it 1500: 3.548, 0.680, 0.31, 0.23** |
+| `fast-lr1e-3-r16-s2` | same, seed 2 | 1.83* | it 100 | it 300 | – (3.49 at 800) | it 800: 3.493, 0.609, 0.35, 0.24 |
+| `fast-lr3e-3-r16` | actor LR 3e-3, 16 steps, minibatch 2048 | 1.87* | it 100 | it 200 | – (3.50 at 800) | it 800: 3.495, 0.609, 0.34, 0.25 |
+| `fast-lr3e-3-r16-s2` | same, seed 2 | 1.78* | it 100 | it 200 | stopped at 482 | it 400: 3.411, 0.516, 0.40, 0.29 |
+| `fast-lr1e-3-r8` | actor LR 1e-3, 8 steps, minibatch 1024 | 1.35* | it 200 | it 300 | stopped at 484; 3.19 at 400 | |
+| `opt-ep1` | 1 PPO epoch | 3.00* | – | – | stopped at 164 | |
+| `fast-lr2e-3-r16-ep1` | actor LR 2e-3, 16 steps, 1 epoch | 1.33* | it 200 | – | stopped at 260 | it 200: 2.771, 0.438 |
+| `opt-e2048`, `opt-lr1e-3-e2048` | 2048 envs (LR 1e-4 / 1e-3) | 1.98 / 2.62* | – / it 200 | – / it 300 | stopped at 522 / 448 | |
+
+\* On the shared 4 × 5090 host or with more host contention; compare these
+speeds only with each other.
+
+Evaluation survival was at least 0.984 everywhere. After iteration 150, no
+iteration had more than 0.05 % of its finished training episodes end in a
+fall, counting only iterations with at least 50 episodes ending. Every one of
+the 90 side evaluations preserved the training state. All 75 exports passed:
+at most 1 of 32 parity samples differed by a token, actions differed by at
+most 2.6e-5, and no 700-step native-MuJoCo closed loop fell. KL to the base settled at 1.2 for every
+high-LR run. The source-recipe reference reached 0.57 by iteration 500.
+
+At equal iterations, LR 1e-3 makes about 3× the progress of 1e-4. Its update
+KL is about 0.005 and its clip fraction about 6 %, so it stays inside the
+trust region. Halving the rollout to 16 steps halves the iteration time and
+costs little per iteration. The update-KL early stop fired in only 4
+iterations across all runs, all at LR ≥ 1e-3 (twice in the main run, at 1246
+and 1250). Eight steps is too short for these
+100–500-step commands. One epoch and 2048 envs were worse at matched wall
+time. LR 3e-3 gets to 3.0 a little sooner, but it plateaus no higher than
+1e-3, and its update KL (about 0.007) sits closer to the early stop.
+
+Closed loop of the exported controller in native MuJoCo (`gpc-render-rlft`,
+2250 steps). The table gives the mean (forward, left) body velocity over the
+second half of each segment:
+
+| Segment | `ref-base`, it 500 | `fast-lr1e-3-r16`, it 500 | `fast-lr1e-3-r16`, it 1500 |
+| --- | --- | --- | --- |
+| Walk forward 1.0 m/s | (0.00, 0.00) | (0.87, −0.04) | (0.89, −0.13) |
+| Walk right 0.6 m/s | (0.00, 0.00) | (0.48, −0.09): walks forward instead | (−0.08, −0.65) |
+| Idle look yaw range, 3 segments | 0.58, 1.61, 2.44 rad | 0.53, 1.69, 2.22 rad | 0.47, 1.62, 2.14 rad |
+| Idle pelvis speed | 0.00 | 0.00 | 0.00 |
+
+None fell. Token mismatches between ONNX and native inference occurred on
+3, 2 and 1 of the 2250 steps. At iteration 500 the reference only stands and
+looks. The fast run walks forward but not yet sideways, and by iteration
+1500 it follows both commands.
+
+Cost: the fast recipe runs at 2.14 s/iteration on the 4090 ($0.37/h) and
+about 1.5 s on the 5090 ($0.49/h), roughly the same cost per iteration. The
+5090 finishes sooner.
+
+Decision (owner, 2026-11-20): `bf16_prior=true fused_base=true compile=true
+actor_lr=1e-3 rollout_steps=16 minibatch_size=2048` is the joystick default
+(`ColaCfg`). Run it on one 5090 and stop at plateau, about 1000 iterations or
+25–30 minutes. On these
+seeds that matches the plateau of the earlier multi-hour runs. The
+evaluation has 128 envs, so differences under about 0.05 in success rate
+are noise.
+
+Validation of the default: `gpc-train-rlft --prior …policy_0017000.pt
+--run-dir runs/joy-default --iterations 1500` with no overrides, at `d3750e1`
+plus the `ColaCfg` defaults, on one GPU of Vast 61714600 (4 × RTX 5090,
+shared with three other runs). It ran at 1.71 s/iteration and was stopped
+at iteration 878, after the iteration-800 checkpoint, to free the GPU:
+
+| Eval iteration | Minutes | Reward | Success | Velocity error | Facing error |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 0 | 1.893 | 0.06 | 0.69 m/s | 1.37 rad |
+| 100 | 2.9 | 2.771 | 0.44 | 0.56 m/s | 0.26 rad |
+| 200 | 6.0 | 3.001 | 0.48 | 0.51 m/s | 0.27 rad |
+| 500 | 15.0 | 3.414 | 0.59 | 0.40 m/s | 0.30 rad |
+| 800 | 24.0 | 3.494 | 0.62 | 0.35 m/s | 0.24 rad |
+
+That reproduces `fast-lr1e-3-r16`. Survival was 1.0 at every evaluation,
+which also preserved the training state every time. Exports 100–800 were
+published, with at most 1 of 32 parity samples differing by a token, and no
+closed loop fell. The training reward dips for one iteration every 62.5
+iterations, the 1000-step episode length over 16-step rollouts: almost no
+episode ends early, so the environments time out together and restart from
+standing. The dip is not an instability.
+
+Not verified:
+
+- Training past 1500 iterations.
+- The recipe on the committed 23000 prior.
