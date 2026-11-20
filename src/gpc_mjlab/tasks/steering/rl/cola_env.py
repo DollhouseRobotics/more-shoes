@@ -22,6 +22,7 @@ from mjlab.envs import ManagerBasedRlEnv  # noqa: E402
 from mjlab.utils.nan_guard import NanGuard  # noqa: E402
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1  # noqa: E402
+from gpc_mjlab.rl.cuda_graph import CudaGraphed  # noqa: E402
 from gpc_mjlab.tasks.steering import mdp as M  # noqa: E402
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg  # noqa: E402
 from gpc_mjlab.tasks.steering.steering_env_cfg import (  # noqa: E402
@@ -79,6 +80,7 @@ class SteeringEnv:
     # quantities lag one substep behind qpos/qvel).
     mj = mujoco.MjModel.from_xml_path(str(G1.mjcf_path()))
     self.kin = Kinematics(mj, G1.ACTION_JOINT_NAMES, GAZE_BODIES).to(device)
+    self.bodies = CudaGraphed(self.kin)  # full-batch calls; eager kinematics launch ~700 kernels
     n = num_envs
     self.history = torch.zeros(n, O.HISTORY, O.OBS_DIM, device=device)
     self.prev_action = torch.zeros(n, G1.NUM_ACTIONS, device=device)
@@ -192,7 +194,7 @@ class SteeringEnv:
     force = self.contact.data.force.norm(dim=-1)
     contacts = (force > cfg.contact_threshold_n).float().sum(-1)
     rate = (action - self.prev_action) * self.scale  # physical target change (rad)
-    bodies = self.kin(s_next)
+    bodies = self.bodies(s_next)
     head = forward_axis(bodies.quat[:, 0])
     gaze = self.commands.gaze.clone()
     arm_offset = (q - self.default_q)[:, self.arm]

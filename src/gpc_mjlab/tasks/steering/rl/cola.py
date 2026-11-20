@@ -30,6 +30,7 @@ from torch import nn
 
 from gpc_mjlab.rl import prior as P
 from gpc_mjlab.rl.cola import ColaPolicy, categorical_statistics
+from gpc_mjlab.rl.cuda_graph import CudaGraphed
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg
 from gpc_mjlab.tasks.steering.rl.cola_env import PRIVILEGED_DIM, SteeringEnv
@@ -118,6 +119,12 @@ class ColaTrainer:
     self.policy = ColaPolicy(
       prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha, self.task_dim
     ).to(device)
+    self.policy.set_bf16(cfg.bf16_prior)
+    # Compiled once per input shape; the rollout's statistics run inside its CUDA graph.
+    self.stats_fn, self.ppo_logits = categorical_statistics, self.policy.logits
+    if cfg.compile:
+      self.stats_fn = torch.compile(categorical_statistics, dynamic=False)
+      self.ppo_logits = torch.compile(self.policy.logits, dynamic=False)
     width, layers = O.OBS_DIM + self.task_dim + self.privileged_dim, []
     for _ in range(cfg.critic_layers):
       layers += [nn.Linear(width, cfg.critic_width), nn.ReLU()]
@@ -135,9 +142,15 @@ class ColaTrainer:
     self.iteration = self.actor_steps = self.critic_steps = 0
     self.transitions = 0
     self.stats: dict[str, list[float]] = {}
-    self.base_logits = torch.empty(
+    self.base_logp = torch.empty(
       cfg.rollout_steps, cfg.num_envs, P.NUM_TOKENS, P.VOCAB, device=device
     )
+    d = prior.head.in_features
+    shape = (cfg.rollout_steps, cfg.num_envs, P.NUM_TOKENS, d)
+    self.layer0 = torch.empty(shape, device=device) if cfg.fused_base else None
+    # On CUDA the policy step replays a graph per batch size and mode; its
+    # large outputs are copied into the rollout buffers, not cloned.
+    self.graphed_step = CudaGraphed(self._policy_step, clone=False)
     self.frozen_at_start = self.frozen_digest()
 
   # --- inference -------------------------------------------------------------
@@ -145,20 +158,37 @@ class ColaTrainer:
     clean = self.policy.prior.obs_norm(inp["clean"])  # frozen pretrained statistics
     return torch.cat((clean, inp["command"], inp["privileged"]), -1)
 
-  @torch.no_grad()
-  def act(self, inp: dict, generator: torch.Generator, base: bool = False, ref_out=None):
-    """(action, tokens, per-token logp, entropy sum, KL sum) for one step.
-    ``ref_out`` receives the frozen base logits at the sampled prefix, which
-    PPO reuses: the base is frozen and sees the same inputs."""
+  def _policy_step(self, obs, command, history, uniform, base: bool = False):
     pol = self.policy
-    uniform = torch.rand(len(inp["obs"]), P.NUM_TOKENS, device=self.device, generator=generator)
+    first = None
     with tf32(self.cfg.tf32):
-      tokens, logits = pol.sample(inp["obs"], inp["command"], uniform, base=base)
-      ref = logits if base else pol.logits(inp["obs"], inp["command"], tokens, base=True)
+      if self.cfg.fused_base and not base:
+        tokens, logits, ref, first = pol.rollout_step(obs, command, uniform)
+      else:
+        tokens, logits = pol.sample(obs, command, uniform, base=base)
+        ref = logits if base else pol.logits(obs, command, tokens, base=True)
+    ref = ref.float().log_softmax(-1)
+    logp, entropy, kl = self.stats_fn(logits, tokens, ref)
+    return pol.decode(tokens, history), tokens, logp, entropy, kl, ref, first
+
+  @torch.no_grad()
+  def act(
+    self, inp: dict, generator: torch.Generator, base: bool = False, ref_out=None, layer0_out=None
+  ):
+    """(action, tokens, per-token logp, entropy sum, KL sum) for one step.
+    ``ref_out`` receives the frozen base log-probabilities at the sampled
+    prefix, which PPO reuses: the base is frozen and sees the same inputs.
+    With ``fused_base``, ``layer0_out`` receives the frozen first block's
+    outputs."""
+    uniform = torch.rand(len(inp["obs"]), P.NUM_TOKENS, device=self.device, generator=generator)
+    args = (inp["obs"], inp["command"], inp["history"], uniform)
+    *small, ref, first = self.graphed_step(*args, base=base)
+    action, tokens, logp, entropy, kl = (t.clone() for t in small)
     if ref_out is not None:
       ref_out.copy_(ref)
-    logp, entropy, kl = categorical_statistics(logits, tokens, ref)
-    return pol.decode(tokens, inp["history"]), tokens, logp, entropy, kl
+    if layer0_out is not None:
+      layer0_out.copy_(first)
+    return action, tokens, logp, entropy, kl
 
   def step_reward(self, out: dict) -> torch.Tensor:
     """Task reward of one environment step; tasks with a learned reward
@@ -185,7 +215,10 @@ class ColaTrainer:
       critic_in = self.critic_input(inp)
       value = self.critic(critic_in).squeeze(-1)
       action, tokens, logp, entropy, kl = self.act(
-        inp, self.sampler, ref_out=self.base_logits[step]
+        inp,
+        self.sampler,
+        ref_out=self.base_logp[step],
+        layer0_out=None if self.layer0 is None else self.layer0[step],
       )
       out = env.step(action)
       reward = self.step_reward(out)
@@ -262,7 +295,10 @@ class ColaTrainer:
       }
     )
     self.transitions += T * cfg.num_envs
-    return {k: v.flatten(0, 1) for k, v in batch.items()} | {"base": self.base_logits.flatten(0, 1)}
+    batch["base"] = self.base_logp
+    if self.layer0 is not None:
+      batch["layer0"] = self.layer0
+    return {k: v.flatten(0, 1) for k, v in batch.items()}
 
   # --- optimization ----------------------------------------------------------
   def optimize(self, batch: dict[str, torch.Tensor]) -> None:
@@ -277,8 +313,11 @@ class ColaTrainer:
           obs, cmd, tok = batch["obs"][ids], batch["command"][ids], batch["tokens"][ids]
           row = {}
           if not skip_actor:
-            logits = pol.logits(obs, cmd, tok)
-            selected, entropy, kl = categorical_statistics(logits, tok, batch["base"][ids])
+            first = batch["layer0"][ids] if "layer0" in batch else None
+            logits = self.ppo_logits(obs, cmd, tok, layer0=first)
+            selected, entropy, kl = self.stats_fn(
+              logits, tok, batch["base"][ids], entropy_grad=cfg.entropy_coefficient != 0
+            )
             log_ratio = selected.sum(-1) - batch["logp"][ids]
             ratio = log_ratio.exp()
             a = batch["advantages"][ids]

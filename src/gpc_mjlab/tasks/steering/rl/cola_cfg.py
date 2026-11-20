@@ -45,6 +45,11 @@ class RlftCfg:
   flush_seconds: float = 20.0  # unused since miniverse-sdk 0.9; stored configs still name it
   tf32: bool = True  # transformer matmuls in rollout and PPO alike; decoder/sim FP32
   export_workers: int = 1  # one export (~1 CPU min) per checkpoint interval
+  # Throughput options (docs/rlft-implementation.md, "Speed experiments").
+  # Configurations stored before them resume with all off.
+  bf16_prior: bool = False  # frozen transformer/head Linears in BF16, rollout and PPO alike
+  fused_base: bool = False  # base logits in the rollout's cached pass; PPO reuses its first block
+  compile: bool = False  # torch.compile PPO's teacher-forced logits and the token statistics
 
   def validate(self) -> None:
     if (self.num_envs * self.rollout_steps) % self.minibatch_size:
@@ -52,7 +57,12 @@ class RlftCfg:
 
   @classmethod
   def from_dict(cls, d: dict):
-    return cls(**d)
+    return cls(**(cls.stored_defaults() | d))
+
+  @staticmethod
+  def stored_defaults() -> dict:
+    """Values for fields a stored configuration predates."""
+    return {"bf16_prior": False, "fused_base": False, "compile": False}
 
   def to_dict(self) -> dict:
     return asdict(self)
@@ -112,7 +122,7 @@ class ColaCfg(RlftCfg):
   @classmethod
   def from_dict(cls, d: dict) -> ColaCfg:
     # Configs saved before the idle-gaze extension have no neck fields.
-    return cls(**({"idle_gaze": "neck_pan_max" in d} | d))
+    return cls(**(cls.stored_defaults() | {"idle_gaze": "neck_pan_max" in d} | d))
 
   @property
   def command_dim(self) -> int:

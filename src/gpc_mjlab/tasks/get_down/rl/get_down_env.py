@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import torch
 
+from gpc_mjlab.rl.cuda_graph import CudaGraphed
 from gpc_mjlab.tasks.get_down import mdp as GD
 from gpc_mjlab.tasks.safe_fall.rl.safe_fall_env import SafeFallEnv
 
@@ -19,6 +20,7 @@ class GetDownEnv(SafeFallEnv):
   def __init__(self, cfg, num_envs, device, seed, library, bank):
     super().__init__(cfg, num_envs, device, seed, library, bank)
     self.amp_kin = GD.build_amp_kinematics(device)
+    self.batch_amp_kin = CudaGraphed(self.amp_kin)  # full-batch step calls
     self.amp_prev = torch.zeros(num_envs, GD.AMP_FRAME_DIM, device=device)
 
   def reset(self, ids: torch.Tensor | None = None) -> None:
@@ -32,7 +34,7 @@ class GetDownEnv(SafeFallEnv):
   def step(self, action: torch.Tensor) -> dict:
     out = super().step(action)
     s = self.state()
-    body = self.amp_kin(s, velocities=False)
+    body = self.batch_amp_kin(s, velocities=False)
     frame = GD.amp_frame(body, s)
     # A diverged env (terminated) keeps its last finite frame.
     frame = torch.where(torch.isfinite(frame).all(-1, keepdim=True), frame, self.amp_prev)

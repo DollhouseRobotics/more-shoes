@@ -60,18 +60,63 @@ def categorical_draw(logits: torch.Tensor, uniform: torch.Tensor) -> torch.Tenso
   return pos.clamp(max=probs.shape[-1] - 1)
 
 
-def categorical_statistics(logits, tokens, base_logits):
+def categorical_statistics(logits, tokens, base_logp, entropy_grad: bool = True):
   """Per-token selected log-probabilities and prefix-summed entropy and
-  KL(adapted || base). Conditionals are exact; the sum of conditional KLs at
+  KL(adapted || base), from the adapted logits and the frozen base's
+  log-probabilities. Conditionals are exact; the sum of conditional KLs at
   prefixes drawn from the adapted policy is an unbiased estimate of the
-  sequence KL (G1 gpc ``categorical_statistics``)."""
+  sequence KL (G1 gpc ``categorical_statistics``). Without ``entropy_grad``
+  the entropy is a statistic only, which skips its full-vocabulary backward."""
   lp = logits.float().log_softmax(-1)
-  base_lp = base_logits.detach().float().log_softmax(-1)
   p = lp.exp()
   selected = lp.gather(-1, tokens[..., None]).squeeze(-1)
-  entropy = -(p * lp).sum(-1).sum(-1)
-  kl = (p * (lp - base_lp)).sum(-1).sum(-1)
+  with torch.set_grad_enabled(entropy_grad and torch.is_grad_enabled()):
+    entropy = -(p * lp).sum(-1).sum(-1)
+  kl = (p * (lp - base_logp.detach())).sum(-1).sum(-1)
   return selected, entropy, kl
+
+
+@torch.library.custom_op("gpc_mjlab::frozen_bf16_linear", mutates_args=())
+def frozen_bf16_linear(
+  x: torch.Tensor, w_t: torch.Tensor, b: torch.Tensor, bf16_out: bool
+) -> torch.Tensor:
+  """``x @ w_t + b`` from BF16 operands with FP32 accumulation: FP32 output,
+  or BF16 with a BF16 ``b``. The weights are frozen; backward returns only the
+  input gradient. A custom op so ``torch.compile`` keeps it as one extern GEMM
+  (Inductor cannot lower ``addmm`` with ``out_dtype``)."""
+  x16 = x.bfloat16()
+  if bf16_out:
+    return torch.addmm(b, x16, w_t)
+  return torch.addmm(b, x16, w_t, out_dtype=torch.float32)
+
+
+@frozen_bf16_linear.register_fake
+def _(x, w_t, b, bf16_out):
+  return x.new_empty(x.shape[0], w_t.shape[1], dtype=torch.bfloat16 if bf16_out else torch.float32)
+
+
+@torch.library.custom_op("gpc_mjlab::frozen_bf16_linear_input_grad", mutates_args=())
+def _input_grad(grad: torch.Tensor, w_t: torch.Tensor) -> torch.Tensor:
+  return torch.mm(grad.bfloat16(), w_t.t(), out_dtype=torch.float32)
+
+
+@_input_grad.register_fake
+def _(grad, w_t):
+  return grad.new_empty(grad.shape[0], w_t.shape[0], dtype=torch.float32)
+
+
+def _setup_context(ctx, inputs, output):
+  x, w_t, _, _ = inputs
+  ctx.save_for_backward(w_t)
+  ctx.dtype = x.dtype
+
+
+def _backward(ctx, grad):
+  (w_t,) = ctx.saved_tensors
+  return _input_grad(grad, w_t).to(ctx.dtype), None, None, None
+
+
+frozen_bf16_linear.register_autograd(_backward, setup_context=_setup_context)
 
 
 class ColaPolicy(nn.Module):
@@ -94,6 +139,40 @@ class ColaPolicy(nn.Module):
     self.adapters = nn.ModuleList(
       DoRA(d, task_dim, rank, alpha) for _ in self.prior.transformer.layers
     )
+    self._w16: dict = {}  # frozen Linear -> BF16 (weight, FP32 bias); empty: FP32
+
+  def set_bf16(self, enabled: bool) -> None:
+    """Training option: evaluate the frozen transformer and head Linears from
+    BF16 weight copies with FP32 accumulation and FP32 outputs (the
+    feed-forward hidden layer stays BF16). LayerNorm, attention scores,
+    residuals, embeddings, adapters and the decoder stay FP32. Call after
+    moving to the device; exports and checks build their own FP32 policy."""
+    self._w16 = {}
+    if not enabled:
+      return
+
+    def put(key, w, b):
+      b = b.detach().float()
+      self._w16[key] = (w.detach().bfloat16().t(), b, b.bfloat16())
+
+    for layer in self.prior.transformer.layers:
+      sa = layer.self_attn
+      put(sa, sa.in_proj_weight, sa.in_proj_bias)
+      for m in (sa.out_proj, layer.linear1, layer.linear2):
+        put(m, m.weight, m.bias)
+    put(self.prior.head, self.prior.head.weight, self.prior.head.bias)
+
+  def __getstate__(self):
+    # Copies (exports, checks) and pickles evaluate the FP32 prior.
+    return super().__getstate__() | {"_w16": {}}
+
+  def _linear(self, key, x, w, b, bf16_out: bool = False):
+    p = self._w16.get(key)
+    if p is None:
+      return F.linear(x, w, b)
+    w_t, b32, b16 = p
+    y = frozen_bf16_linear(x.reshape(-1, x.shape[-1]), w_t, b16 if bf16_out else b32, bf16_out)
+    return y.reshape(*x.shape[:-1], -1)
 
   def train(self, mode: bool = True):
     super().train(mode)
@@ -104,8 +183,7 @@ class ColaPolicy(nn.Module):
   def adapter_parameters(self) -> list[nn.Parameter]:
     return list(self.adapters.parameters())
 
-  @staticmethod
-  def _block(layer: nn.TransformerEncoderLayer, x: torch.Tensor, past=None):
+  def _block(self, layer: nn.TransformerEncoderLayer, x: torch.Tensor, past=None):
     """Post-LN ``TransformerEncoderLayer`` (eval) on new positions ``x`` (B, L, d)
     after ``past`` cached (keys, values), with causal attention.
 
@@ -116,7 +194,7 @@ class ColaPolicy(nn.Module):
     sa = layer.self_attn
     B, L, d = x.shape
     h = sa.num_heads
-    q, k, v = F.linear(x, sa.in_proj_weight, sa.in_proj_bias).chunk(3, -1)
+    q, k, v = self._linear(sa, x, sa.in_proj_weight, sa.in_proj_bias).chunk(3, -1)
     if past is not None:
       k, v = torch.cat((past[0], k), 1), torch.cat((past[1], v), 1)
     S = k.shape[1]
@@ -129,13 +207,21 @@ class ColaPolicy(nn.Module):
       causal = torch.ones(L, S, dtype=torch.bool, device=x.device).tril(S - L)
       scores = scores.masked_fill(~causal, float("-inf"))
     a = (scores.softmax(-1) @ heads(v)).transpose(1, 2).reshape(B, L, d)
-    y = layer.norm1(x + sa.out_proj(a))
-    return layer.norm2(y + layer.linear2(layer.activation(layer.linear1(y)))), (k, v)
+    out, l1, l2 = sa.out_proj, layer.linear1, layer.linear2
+    y = layer.norm1(x + self._linear(out, a, out.weight, out.bias))
+    f = layer.activation(self._linear(l1, y, l1.weight, l1.bias, bf16_out=True))
+    return layer.norm2(y + self._linear(l2, f, l2.weight, l2.bias)), (k, v)
 
-  def _hidden(self, seq: torch.Tensor, command: torch.Tensor, base: bool) -> torch.Tensor:
+  def _head(self, x: torch.Tensor) -> torch.Tensor:
+    head = self.prior.head
+    return self._linear(head, x, head.weight, head.bias)
+
+  def _hidden(self, seq, command, base: bool, layer0=None) -> torch.Tensor:
     x = seq
-    for layer, adapter in zip(self.prior.transformer.layers, self.adapters, strict=True):
-      y, _ = self._block(layer, x)
+    for i, (layer, adapter) in enumerate(
+      zip(self.prior.transformer.layers, self.adapters, strict=True)
+    ):
+      y = layer0 if i == 0 and layer0 is not None else self._block(layer, x)[0]
       x = y if base else y + adapter(x, command)
     return x
 
@@ -148,11 +234,48 @@ class ColaPolicy(nn.Module):
     return ctx + pr.pos[:, :n]
 
   def logits(
-    self, obs: torch.Tensor, command: torch.Tensor, tokens: torch.Tensor, base: bool = False
+    self,
+    obs: torch.Tensor,
+    command: torch.Tensor,
+    tokens: torch.Tensor,
+    base: bool = False,
+    layer0: torch.Tensor | None = None,
   ) -> torch.Tensor:
-    """Teacher-forced causal logits (B, 4, V); position k sees tokens[:, :k]."""
+    """Teacher-forced causal logits (B, 4, V); position k sees tokens[:, :k].
+    ``layer0`` is the frozen first block's output from ``rollout_step``: it
+    depends only on frozen weights and the inputs, so PPO need not recompute it."""
     seq = self._sequence(obs, tokens, P.NUM_TOKENS)
-    return self.prior.head(self._hidden(seq, command, base))
+    return self._head(self._hidden(seq, command, base, layer0))
+
+  @torch.no_grad()
+  def rollout_step(self, obs: torch.Tensor, command: torch.Tensor, uniform: torch.Tensor):
+    """``sample`` for training, with the frozen base evaluated in the same
+    key/value-cached pass. Adapters add after each block, so both policies
+    share the first block and its cache; later blocks run the adapted and
+    base rows as one batch. Returns (tokens, adapted logits, base logits at
+    the sampled prefix, first-block outputs (B, 4, d))."""
+    pr = self.prior
+    B = len(obs)
+    layers = list(pr.transformer.layers)
+    cache: list = [None] * len(layers)
+    x = pr.obs_encoder(pr.obs_norm(obs))[:, None]
+    toks, out, first = [], [], []
+    for k in range(P.NUM_TOKENS):
+      if k:
+        x = (pr.token_embed.weight.t()[toks[-1]] + pr.token_embed.bias)[:, None]
+      h = x + pr.pos[:, k : k + 1]
+      for i, (layer, adapter) in enumerate(zip(layers, self.adapters, strict=True)):
+        y, cache[i] = self._block(layer, h, cache[i])
+        if i == 0:
+          first.append(y)
+          y = y.repeat(2, 1, 1)
+        y[:B] += adapter(h[:B], command)
+        h = y
+      lg = self._head(h[:, 0])
+      toks.append(categorical_draw(lg[:B], uniform[:, k]))
+      out.append(lg)
+    lg = torch.stack(out, 1)
+    return torch.stack(toks, 1), lg[:B], lg[B:], torch.cat(first, 1)
 
   def sample(self, obs: torch.Tensor, command: torch.Tensor, uniform: torch.Tensor, base=False):
     """Draw the 4 tokens of one step with a key/value cache. Returns (tokens,
@@ -170,7 +293,7 @@ class ColaPolicy(nn.Module):
       for i, (layer, adapter) in enumerate(zip(layers, self.adapters, strict=True)):
         y, cache[i] = self._block(layer, x, cache[i])
         x = y if base else y + adapter(x, command)
-      lg = pr.head(x[:, 0])
+      lg = self._head(x[:, 0])
       toks.append(categorical_draw(lg, uniform[:, k]))
       out.append(lg)
     return torch.stack(toks, 1), torch.stack(out, 1)

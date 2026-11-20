@@ -14,6 +14,7 @@ import torch
 from mjlab.utils.nan_guard import NanGuard
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+from gpc_mjlab.rl.cuda_graph import CudaGraphed
 from gpc_mjlab.tasks.crouch import mdp as C
 from gpc_mjlab.tasks.crouch.rl.crouch_cfg import CrouchCfg
 from gpc_mjlab.tasks.steering import mdp as M
@@ -32,7 +33,7 @@ class CrouchEnv(SteeringEnv):
     super().__init__(cfg, num_envs, device, seed)
     self.commands = None  # no commands
     self.gen = torch.Generator(device=device).manual_seed(seed)  # unused; native-state contract
-    self.torso_height = C.TorsoHeight().to(device)
+    self.torso_height = CudaGraphed(C.TorsoHeight().to(device))  # full-batch calls only
     self.task = torch.ones(num_envs, TASK_DIM, device=device)
     # Heading and planar position at reset, for the heading-change and drift metrics.
     self.start_yaw = torch.zeros(num_envs, device=device)
