@@ -9,7 +9,7 @@ description = "Stage 1 SuperMimic/Robo-GPC tracker training for the Dollhouse G1
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "mjlab @ git+https://github.com/mujocolab/mjlab@dcdf6ce519abfd2ea45e9503ae6fb650b75bb869",
-  "dollhouse-robots @ git+https://github.com/DollhouseRobotics/robots@3e5fc3bd29858213626cdf7711803aab8a09611d",
+  "dollhouse-robots @ git+https://github.com/DollhouseRobotics/robots@62aebbf1bb3f8b2518aceef45ed39e8b475744cb",
   "miniverse-sdk==0.9.2",
   "onnx>=1.17",
   "onnxruntime>=1.22",

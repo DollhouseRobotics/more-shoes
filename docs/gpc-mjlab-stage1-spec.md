@@ -37,7 +37,7 @@ defaults for the new implementation.
   pinned at `dcdf6ce519abfd2ea45e9503ae6fb650b75bb869`, for implementation
   defaults explicitly adopted here, not unpublished SuperMimic settings.
 - **Robot asset**: [Dollhouse Robotics robots](https://github.com/DollhouseRobotics/robots),
-  pinned at `3e5fc3bd29858213626cdf7711803aab8a09611d`, for the canonical
+  pinned at `62aebbf1bb3f8b2518aceef45ed39e8b475744cb`, for the canonical
   `g1_body25_head2` definition and colocated resources.
 - **Miniverse SDK**: `miniverse-sdk` 0.9.2 from PyPI (the `miniverse` Python
   package and executable), pinned in `pyproject.toml`; follow its installed
@@ -166,7 +166,7 @@ current asset/robot configuration and require hardware identification; they
 are not BeyondMimic parameters or validated deployment gains.
 
 Use the canonical Dollhouse 27-actuator `g1_body25_head2` definition from
-[`DollhouseRobotics/robots`, revision 3e5fc3bd29858213626cdf7711803aab8a09611d](https://github.com/DollhouseRobotics/robots/blob/3e5fc3bd29858213626cdf7711803aab8a09611d/src/dollhouse_robots/unitree_g1/g1_body25_head2.xml).
+[`DollhouseRobotics/robots`, revision 62aebbf1bb3f8b2518aceef45ed39e8b475744cb](https://github.com/DollhouseRobotics/robots/blob/62aebbf1bb3f8b2518aceef45ed39e8b475744cb/src/dollhouse_robots/unitree_g1/g1_body25_head2.xml).
 Its MJCF SHA-256 is
 `f90cf1855b75c26f3a68f8384e9b809e30b5a7161b8239b9708d055b2600a863`.
 This source supersedes the earlier `g1-gpc` asset copy. Resolve the pinned

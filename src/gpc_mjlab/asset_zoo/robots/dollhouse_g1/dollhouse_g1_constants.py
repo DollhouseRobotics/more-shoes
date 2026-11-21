@@ -21,8 +21,8 @@ from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.spec_config import CollisionCfg
 
 ROBOT_ID = "g1_body25_head2"
-ROBOTS_REVISION = "3e5fc3bd29858213626cdf7711803aab8a09611d"
-MJCF_SHA256 = "f90cf1855b75c26f3a68f8384e9b809e30b5a7161b8239b9708d055b2600a863"
+ROBOTS_REVISION = "62aebbf1bb3f8b2518aceef45ed39e8b475744cb"
+MJCF_SHA256 = "d70db45b3937013cb8c1162516ee4b66304019bafae0380276a40daacb9cda9f"
 
 # Canonical 27-actuator action order: the canonical MJCF <actuator> order.
 ACTION_JOINT_NAMES: tuple[str, ...] = (

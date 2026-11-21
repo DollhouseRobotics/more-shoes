@@ -687,7 +687,7 @@ wheels = [
 [[package]]
 name = "dollhouse-robots"
 version = "0.1.0"
-source = { git = "https://github.com/DollhouseRobotics/robots?rev=3e5fc3bd29858213626cdf7711803aab8a09611d#3e5fc3bd29858213626cdf7711803aab8a09611d" }
+source = { git = "https://github.com/DollhouseRobotics/robots?rev=62aebbf1bb3f8b2518aceef45ed39e8b475744cb#62aebbf1bb3f8b2518aceef45ed39e8b475744cb" }
 
 [[package]]
 name = "etils"
@@ -869,7 +869,7 @@ cu130 = [
 
 [package.metadata]
 requires-dist = [
-    { name = "dollhouse-robots", git = "https://github.com/DollhouseRobotics/robots?rev=3e5fc3bd29858213626cdf7711803aab8a09611d" },
+    { name = "dollhouse-robots", git = "https://github.com/DollhouseRobotics/robots?rev=62aebbf1bb3f8b2518aceef45ed39e8b475744cb" },
     { name = "huggingface-hub", specifier = ">=0.34" },
     { name = "miniverse-sdk", specifier = "==0.9.2" },
     { name = "mjlab", git = "https://github.com/mujocolab/mjlab?rev=dcdf6ce519abfd2ea45e9503ae6fb650b75bb869" },
