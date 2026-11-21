@@ -33,7 +33,7 @@ from gpc_mjlab.rl.cola import ColaPolicy, categorical_statistics
 from gpc_mjlab.rl.cuda_graph import CudaGraphed
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg
-from gpc_mjlab.tasks.steering.rl.cola_env import PRIVILEGED_DIM, SteeringEnv
+from gpc_mjlab.tasks.steering.rl.cola_env import PRIVILEGED_DIM, SteeringEnv, floor_states
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM
 from gpc_mjlab.tasks.tracking.rl.stage2 import code_stats, file_sha256, tensor_digest
@@ -107,11 +107,27 @@ class ColaTrainer:
     return PRIVILEGED_DIM if self.cfg.idle_gaze else PRIVILEGED_DIM - 1
 
   def make_env(self, num_envs: int, seed: int, evaluation: bool):
-    return SteeringEnv(self.cfg, num_envs, self.device, seed)
+    # The standard evaluation keeps standing starts, comparable across runs.
+    fraction = 0.0 if evaluation else self.cfg.floor_start_fraction
+    return SteeringEnv(
+      self.cfg, num_envs, self.device, seed, self.floor, fraction, self.cfg.floor_idle_probability
+    )
 
-  def __init__(self, cfg: ColaCfg, prior_path: Path, device: str, evaluate: bool = True):
+  def __init__(
+    self,
+    cfg: ColaCfg,
+    prior_path: Path,
+    device: str,
+    evaluate: bool = True,
+    motions: Path | None = None,
+  ):
     cfg.validate()
     self.cfg, self.device = cfg, device
+    self.floor = None
+    if getattr(cfg, "floor_start_fraction", 0.0) > 0:
+      if motions is None:
+        raise ValueError("floor starts need the prepared motion archive (--motions)")
+      self.floor = floor_states(motions, cfg, device)
     torch.manual_seed(cfg.seed)
     prior, tracker, self.prior_info = load_prior(prior_path)
     if self.prior_info["action_clip"] != cfg.action_clip:
@@ -137,6 +153,12 @@ class ColaTrainer:
     self.critic_opt = torch.optim.AdamW(self.critic.parameters(), lr=cfg.critic_lr, fused=fused)
     self.env = self.make_env(cfg.num_envs, cfg.seed + 2, evaluation=False)
     self.eval_env = self.make_env(cfg.eval_envs, cfg.eval_seed + 1, True) if evaluate else None
+    # Every floor-evaluation episode starts fallen with a stop held for the whole rollout.
+    self.floor_eval_env = None
+    if evaluate and self.floor is not None:
+      self.floor_eval_env = SteeringEnv(
+        cfg, cfg.eval_envs, device, cfg.eval_seed + 5, self.floor, 1.0, 1.0, cfg.eval_steps + 1
+      )
     self.sampler = torch.Generator(device=device).manual_seed(cfg.seed + 3)
     self.shuffle = torch.Generator(device=device).manual_seed(cfg.seed + 4)
     self.iteration = self.actor_steps = self.critic_steps = 0
@@ -473,6 +495,8 @@ class ColaTrainer:
         toks.append(tokens[alive])
         alive &= ~out["terminated"]
       final = self.final_metrics(alive, out["info"])
+      if self.floor_eval_env is not None:
+        final |= self.evaluate_floor(gen, base)
     prefix = "eval_base" if base else "eval"
     metrics = {f"{prefix}/{k}": float(v / weights[k]) for k, v in totals.items()}
     metrics |= {f"{prefix}/{k}": v for k, v in final.items()}
@@ -486,6 +510,30 @@ class ColaTrainer:
     metrics[f"{prefix}/training_state_preserved"] = float(before == after)
     metrics[f"{prefix}/frozen_unchanged"] = float(self.frozen_digest() == self.frozen_at_start)
     return metrics, before, after
+
+  def evaluate_floor(self, gen: torch.Generator, base: bool) -> dict[str, float]:
+    """Seeded idle rollouts from fallen archive starts: the fraction upright
+    (pelvis above 0.6 m, uprightness above 0.85) and alive at the end, the
+    fraction ever upright and the mean time to first upright."""
+    env = self.floor_eval_env
+    env.rng.manual_seed(self.cfg.eval_seed + 6)
+    env.reset()
+    n = env.num_envs
+    alive = torch.ones(n, dtype=torch.bool, device=self.device)
+    first = torch.full((n,), -1.0, device=self.device)
+    for i in range(self.cfg.eval_steps):
+      action, *_ = self.act(env.inputs(), gen, base=base)
+      out = env.step(action)
+      up = env.upright_now(env.state())
+      first = torch.where((first < 0) & up & alive, (i + 1) / 50, first)
+      alive &= ~out["terminated"]
+    ever = first >= 0
+    return {
+      "floor/getup_rate": float((alive & up).float().mean()),
+      "floor/ever_up_rate": float(ever.float().mean()),
+      "floor/getup_s": float(first[ever].mean()) if ever.any() else float("nan"),
+      "floor/survival_rate": float(alive.float().mean()),
+    }
 
   # --- native state ----------------------------------------------------------
   def policy_state(self) -> dict:

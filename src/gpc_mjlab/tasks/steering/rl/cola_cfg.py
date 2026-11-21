@@ -112,6 +112,19 @@ class ColaCfg(RlftCfg):
   foot_slip_weight: float = -1.0  # per m/s of summed planar ankle speed
   settle_facing_rad: float = 0.35
   arm_pose_weight: float = -0.05  # per rad^2 of arm offset from the default pose; first run: 0
+  # --- Choice (2026-11-21): floor starts and upright idle, off by default ----
+  # A fraction of resets starts from fallen motion-archive frames (needs the
+  # prepared archive: ``gpc-train-rlft --motions``); most of those get a
+  # zero-speed command, and they keep a longer fallen grace until first upright.
+  floor_start_fraction: float = 0.0
+  floor_idle_probability: float = 0.75
+  floor_grace_steps: int = 400  # 8 s
+  floor_pool_size: int = 200_000  # fallen frames kept on the device
+  # > 0: the positive task terms are scaled by the upright factor
+  # clamp(pelvis height / upright_height, 0, 1) * clamp(pelvis uprightness, 0, 1)
+  # (about 1 standing or walking), plus upright_weight times that factor.
+  upright_weight: float = 0.0
+  upright_height: float = 0.65  # m
   # --- Source: episodes -----------------------------------------------------
   episode_steps: int = 1000  # 20 s
   fallen_height: float = 0.45  # pelvis height

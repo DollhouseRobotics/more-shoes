@@ -78,6 +78,13 @@ def uprightness_wxyz(q: torch.Tensor) -> torch.Tensor:
   return 1 - 2 * q[..., 1:3].square().sum(-1)
 
 
+def upright_factor(state: torch.Tensor, upright_height: float) -> torch.Tensor:
+  """0 lying flat, about 1 standing or walking: pelvis height over
+  ``upright_height`` times the pelvis z axis' world-z component, each clamped to [0, 1]."""
+  height = (state[:, 2] / upright_height).clamp(0, 1)
+  return height * uprightness_wxyz(state[:, 3:7]).clamp(0, 1)
+
+
 class SteeringCommands:
   """A facing command anchors at the current yaw until facing changes again.
 
@@ -105,6 +112,11 @@ class SteeringCommands:
     self.anchor[ids] = torch.where(changed, yaw, self.anchor[ids])
     self.facing[ids] = torch.where(changed, facing, self.facing[ids])
     self.velocity[ids] = velocity
+
+  def hold_idle(self, ids: torch.Tensor, steps: torch.Tensor) -> None:
+    """Replace the current commands of ``ids`` by a stop lasting ``steps``."""
+    self.velocity[ids] = 0.0
+    self.remaining[ids] = steps
 
   def idle(self) -> torch.Tensor:
     return self.velocity.norm(dim=-1) < self.cfg.near_zero_speed
@@ -226,6 +238,7 @@ def steering_reward(
   contacts: torch.Tensor,
   arm_offset: torch.Tensor,
   cfg,
+  upright: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
   """Per-env reward terms, summed without dt scaling or env averaging.
 
@@ -270,4 +283,9 @@ def steering_reward(
     "foot_slip": cfg.foot_slip_weight * settled * foot_speed,
     "arm_pose": cfg.arm_pose_weight * arm_offset.square().sum(-1),
   }
+  if getattr(cfg, "upright_weight", 0.0) > 0:
+    # A robot on the floor earns no task reward, so lying still is not an optimum.
+    for k in ("facing", "direction", "speed", "gaze", "still"):
+      terms[k] = terms[k] * upright
+    terms["upright"] = cfg.upright_weight * upright
   return sum(terms.values()), terms

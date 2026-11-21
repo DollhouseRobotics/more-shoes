@@ -114,7 +114,7 @@ class ColaRun:
   stage = "rlft-cola"
   title = "gpc-mjlab joystick CoLA RLFT"
   run_prefix = "rlft"
-  motions: Path | None = None  # RLFT uses no motion corpus
+  motions: Path | None = None  # joystick RLFT reads the archive only for floor starts
   export_fn = staticmethod(export_checkpoint)
   eval_keys = (
     "reward/task",
@@ -128,6 +128,8 @@ class ColaRun:
     "idle/arm_offset_rad",
     "idle/pelvis_speed_mps",
     "idle/ankle_speed_mps",
+    "floor/getup_rate",
+    "floor/getup_s",
     "policy/kl_base_sum",
     "training_state_preserved",
   )
@@ -143,7 +145,7 @@ class ColaRun:
   )
 
   def make_trainer(self) -> ColaTrainer:
-    return ColaTrainer(self.cfg, self.prior_path, self.device)
+    return ColaTrainer(self.cfg, self.prior_path, self.device, motions=self.motions)
 
   def source_bundle(self, out: Path, bundle_id: str, provenance: dict, metadata: dict) -> dict:
     graph = X.ColaPolicyGraph(self.trainer.policy, self.cfg)
@@ -165,8 +167,11 @@ class ColaRun:
     run_dir: Path,
     device: str,
     name: str,
+    motions: Path | None = None,
   ):
     self.cfg, self.run_dir, self.device, self.job_id = cfg, Path(run_dir), device, name
+    if motions is not None:
+      self.motions = Path(motions)
     self.prior_path = Path(prior)
     self.binding_path = self.run_dir / "miniverse.json"
     if not self.binding_path.exists() and (self.run_dir / "offline.json").exists():

@@ -11,7 +11,9 @@ instances, so side rollouts never touch training episodes.
 
 from __future__ import annotations
 
+import math
 import os
+from pathlib import Path
 
 import torch
 
@@ -23,6 +25,7 @@ from mjlab.utils.nan_guard import NanGuard  # noqa: E402
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1  # noqa: E402
 from gpc_mjlab.rl.cuda_graph import CudaGraphed  # noqa: E402
+from gpc_mjlab.tasks.safe_fall.mdp import rotate_start  # noqa: E402
 from gpc_mjlab.tasks.steering import mdp as M  # noqa: E402
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg  # noqa: E402
 from gpc_mjlab.tasks.steering.steering_env_cfg import (  # noqa: E402
@@ -30,8 +33,9 @@ from gpc_mjlab.tasks.steering.steering_env_cfg import (  # noqa: E402
   dollhouse_g1_steering_env_cfg,
 )
 from gpc_mjlab.tasks.tracking.mdp import observations as O  # noqa: E402
+from gpc_mjlab.tasks.tracking.mdp.commands import write_start_state  # noqa: E402
 from gpc_mjlab.tasks.tracking.mdp.kinematics import Kinematics  # noqa: E402
-from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ  # noqa: E402
+from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary  # noqa: E402
 from gpc_mjlab.tasks.tracking.rl.real_env import capture_set_const  # noqa: E402
 
 PRIVILEGED_DIM = 7
@@ -40,6 +44,24 @@ ARM_JOINTS = tuple(
   n for n in G1.ACTION_JOINT_NAMES if "shoulder" in n or "elbow" in n or "wrist" in n
 )
 OFFCENTER_GAZE_RAD = 0.3  # look targets scored by idle/offcenter_look_error_rad
+FLOOR_POSE_RANGE = {"z": (0.0, 0.02), "yaw": (-0.2, 0.2)}  # lift only: frames touch the floor
+GETUP_HEIGHT, GETUP_UPRIGHTNESS = 0.6, 0.85  # "upright" for the floor-start evaluation
+
+
+def floor_states(motions: Path, cfg: ColaCfg, device: str) -> torch.Tensor:
+  """Floor-start pool: motion-archive frames the task counts as fallen (pelvis
+  below ``fallen_height`` or tilted past ``fallen_uprightness``), at most
+  ``floor_pool_size`` of them drawn with a fixed seed, as (N, 67) states."""
+  lib = MotionLibrary(motions, "cpu")
+  qp = lib.qpos
+  fallen = (qp[:, 2] < cfg.fallen_height) | (
+    M.uprightness_wxyz(qp[:, 3:7]) < cfg.fallen_uprightness
+  )
+  rows = fallen.nonzero().squeeze(-1)
+  gen = torch.Generator().manual_seed(cfg.seed + 5)
+  rows = rows[torch.randperm(len(rows), generator=gen)[: cfg.floor_pool_size]].sort().values
+  clip = torch.searchsorted(lib.offsets, rows, right=True) - 1
+  return lib.state(clip, rows - lib.offsets[clip]).to(device)
 
 
 def forward_axis(q: torch.Tensor) -> torch.Tensor:
@@ -49,8 +71,23 @@ def forward_axis(q: torch.Tensor) -> torch.Tensor:
 
 
 class SteeringEnv:
-  def __init__(self, cfg: ColaCfg, num_envs: int, device: str, seed: int):
+  def __init__(
+    self,
+    cfg: ColaCfg,
+    num_envs: int,
+    device: str,
+    seed: int,
+    floor: torch.Tensor | None = None,
+    floor_fraction: float = 0.0,
+    floor_idle_probability: float = 0.0,
+    floor_idle_steps: int | None = None,
+  ):
+    """``floor`` (N, 67) fallen start states, used for ``floor_fraction`` of
+    resets; ``floor_idle_probability`` of those start with a stop lasting
+    ``floor_idle_steps`` (default: a sampled idle duration)."""
     self.cfg, self.device, self.num_envs = cfg, device, num_envs
+    self.floor, self.floor_fraction = floor, floor_fraction
+    self.floor_idle_probability, self.floor_idle_steps = floor_idle_probability, floor_idle_steps
     # Idle gaze: analytic neck and masked neck observation (subclasses such
     # as the crouch environment pass other configs and keep the decoder's neck).
     self.gaze = getattr(cfg, "idle_gaze", False)
@@ -87,6 +124,7 @@ class SteeringEnv:
     self.ep_len = torch.zeros(n, dtype=torch.long, device=device)
     self.ep_return = torch.zeros(n, device=device)
     self.fallen_steps = torch.zeros(n, dtype=torch.long, device=device)
+    self.recovering = torch.zeros(n, dtype=torch.bool, device=device)  # floor start not yet up
     self.episode = torch.zeros(n, dtype=torch.long, device=device)
     self.next_episode_id = 0
     if device.startswith("cuda"):
@@ -117,6 +155,19 @@ class SteeringEnv:
     if len(ids) == 0:
       return
     self.env.reset(env_ids=ids)
+    on_floor = torch.zeros(len(ids), dtype=torch.bool, device=self.device)
+    if self.floor is not None and self.floor_fraction > 0:
+      u = torch.rand(len(ids), 4, device=self.device, generator=self.rng)
+      on_floor = u[:, 0] < self.floor_fraction
+      f = ids[on_floor]
+      if len(f):
+        pick = (u[on_floor, 1] * len(self.floor)).long().clamp(max=len(self.floor) - 1)
+        yaw = (2 * u[on_floor, 2] - 1) * math.pi
+        start = rotate_start(self.floor[pick], yaw)
+        origins = self.env.scene.env_origins
+        write_start_state(
+          self.robot, origins, f, start, FLOOR_POSE_RANGE, {}, (-0.05, 0.05), self.a2t
+        )
     s = self.state()[ids]
     zero = torch.zeros(len(ids), G1.NUM_ACTIONS, device=self.device)
     self.history[ids] = self._frame(s, zero, ids)[:, None].expand(-1, O.HISTORY, -1)
@@ -124,9 +175,32 @@ class SteeringEnv:
     self.ep_len[ids] = 0
     self.ep_return[ids] = 0.0
     self.fallen_steps[ids] = 0
+    self.recovering[ids] = on_floor
     self.episode[ids] = torch.arange(len(ids), device=self.device) + self.next_episode_id
     self.next_episode_id += len(ids)
     self.commands.sample(ids, M.yaw_wxyz(s[:, 3:7]), reset=True)
+    if on_floor.any():
+      stop = ids[on_floor & (u[:, 3] < self.floor_idle_probability)]
+      cfg = self.cfg
+      steps = torch.randint(
+        cfg.idle_min_steps,
+        cfg.idle_max_steps + 1,
+        (len(stop),),
+        device=self.device,
+        generator=self.rng,
+      )
+      if self.floor_idle_steps is not None:
+        steps = torch.full_like(steps, self.floor_idle_steps)
+      self.commands.hold_idle(stop, steps)
+
+  def grace(self) -> torch.Tensor:
+    """Fallen steps before termination: longer for floor starts until first upright."""
+    return torch.where(
+      self.recovering, getattr(self.cfg, "floor_grace_steps", 0), self.cfg.fallen_grace_steps
+    )
+
+  def upright_now(self, s: torch.Tensor) -> torch.Tensor:
+    return (s[:, 2] > GETUP_HEIGHT) & (M.uprightness_wxyz(s[:, 3:7]) > GETUP_UPRIGHTNESS)
 
   def inputs(self) -> dict[str, torch.Tensor]:
     """Actor inputs (noisy frame, decoder history, command) and the critic's
@@ -137,7 +211,7 @@ class SteeringEnv:
       M.rotate_xy(s[:, 7:9], -yaw),
       s[:, 9:10],
       s[:, 2:3],
-      self.fallen_steps[:, None] / self.cfg.fallen_grace_steps,
+      self.fallen_steps[:, None] / self.grace()[:, None],
     )
     if self.gaze:
       privileged = torch.cat(
@@ -213,14 +287,16 @@ class SteeringEnv:
       contacts,
       arm_offset,
       cfg,
+      M.upright_factor(s_next, cfg.upright_height) if cfg.upright_weight > 0 else None,
     )
     fallen = (s_next[:, 2] < cfg.fallen_height) | (
       M.uprightness_wxyz(s_next[:, 3:7]) < cfg.fallen_uprightness
     )
     self.fallen_steps = torch.where(fallen, self.fallen_steps + 1, 0)
+    self.recovering &= fallen
     lim = cfg.joint_limit_terminate_rad
     beyond = ((q < self.hard_lo - lim) | (q > self.hard_hi + lim)).any(-1)
-    terminated = (self.fallen_steps >= cfg.fallen_grace_steps) | beyond | diverged
+    terminated = (self.fallen_steps >= self.grace()) | beyond | diverged
     self.ep_len += 1
     self.ep_return += reward
     timeout = self.ep_len >= cfg.episode_steps
@@ -260,6 +336,7 @@ class SteeringEnv:
           (torch.stack((yaw.cos(), yaw.sin()), -1) * target_facing).sum(-1).clamp(-1, 1)
         ),
         "task/fallen": fallen.float(),
+        "task/recovering": self.recovering.float(),
         "task/terminated": terminated.float(),
         "task/nonfoot_contacts": contacts,
         "task/target_rate_rad_per_s": rate.norm(dim=-1) * POLICY_HZ,
@@ -322,6 +399,7 @@ class SteeringEnv:
           self.ep_len.float(),
           self.ep_return,
           self.fallen_steps.float(),
+          self.recovering.float(),
           self.episode.float(),
         )
       ),

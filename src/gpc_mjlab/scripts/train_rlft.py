@@ -25,6 +25,7 @@ def main() -> None:
   p.add_argument("--prior", type=Path, required=True, help="Stage 2 policy checkpoint")
   p.add_argument("--run-dir", type=Path, required=True)
   p.add_argument("--iterations", type=int, required=True, help="stop after this iteration")
+  p.add_argument("--motions", type=Path, help="prepared motion archive (floor starts)")
   p.add_argument("--device", default=env_device())
   p.add_argument("--set", nargs="*", default=[], help="ColaCfg overrides, key=json")
   args = p.parse_args()
@@ -45,7 +46,7 @@ def main() -> None:
     cfg.validate()
     args.run_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(json.dumps(cfg.to_dict(), indent=2))
-  run = ColaRun(cfg, args.prior, args.run_dir, args.device, args.run_dir.name)
+  run = ColaRun(cfg, args.prior, args.run_dir, args.device, args.run_dir.name, args.motions)
   print(
     json.dumps({"miniverse_run": str(run.telemetry.run.dir), "bundle": run.binding["bundle_id"]}),
     flush=True,
