@@ -717,3 +717,85 @@ Defects found during the run, all fixed in the run code:
 | `2bf602b` | A checkpoint that Miniverse finished as failed blocked every later publication. Failed entries now move to the back of the queue |
 | `6bc62c7` | Each closed-loop export check left an ONNX Runtime session and its one-thread-per-core pool alive (about 63 threads per export). Sessions now use the worker's 2-thread budget and each export ends with a collection. Exports stayed at 145 threads over three runs, against 208 after one export before |
 | `7bb6ce7` | Miniverse ignores the checkpoint-list cursor and returns the newest 25 with the same `nextCursor`, so looking up an older checkpoint looped forever and stalled publishing. A repeated cursor now ends the lookup |
+
+## Full CQ run on the four-dataset union (2026-11-19 to 2026-11-20)
+
+A full training run of the CQ recipe, stopped by a plateau rule fixed before
+launch. Its final policy is the teacher of the Stage 2 run that followed on
+the same host.
+
+| Item | Value |
+| --- | --- |
+| Training host | Vast 61516759 (California): one RTX 5090, EPYC 9655 with 48 vCPU, 110 GB RAM, 200 GB disk, $0.761/h |
+| Evaluation host | Vast 61516763 (Quebec): Threadripper PRO 5995WX, 128 threads, 125 GB RAM, $0.575/h; contact-quality evaluation only |
+| Code | `e5daaa4`, plus the uncommitted probe decision in the spec |
+| Command | `gpc-prepare-motions --source /root/data/src --output /root/data/motions --datasets bones-15h-basic bones-advanced bones-floor g1-getups`, then `gpc-train-stage1 --motions /root/data/motions --run-dir runs/stage1-full-4ds-20261119 --iterations 320000 --set checkpoint_interval=1000 resume_interval=1000 probe_share=0` |
+| Config | `Stage1Cfg` defaults (CQ, seed 1, eval seed 12345, eval every 500 on 512 environments) except `probe_share=0`; `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` |
+| Corpus | 24,467 clips, 55.8 h, all training: 15h basic `940f7173`, advanced `230a5580`, floor `164c84a2`, getups `0079f8ca`. Prepared clips sha256 `ee8c1d78…`, qpos `fa6e6922…`, qvel `142df46d…` |
+| Miniverse | Local run directory only, served through an orb portal; nothing pushed to miniverse.bot |
+
+Launch history:
+
+- Two launches failed with CUDA out of memory, at iteration 500 (evaluation)
+  and, with `eval_envs=256`, at iteration 1000 (the first EMA probe sweep).
+  The probe's 45,150 worlds did not fit; the owner disabled it (spec,
+  sampler section).
+- Vast stopped the instance at iteration 16,740 when the account ran low on
+  credit. After a top-up the same instance restarted and the run resumed from
+  `resume.pt` at 16,000 with its replay (`[resume] iteration 16000, replay
+  40064`), losing 740 iterations.
+- Steady throughput was 0.41–0.42 s per iteration, about 8,000 an hour, at
+  about 28.5 GB of GPU memory.
+
+### Contact-quality evaluation during training
+
+Every 1000-iteration checkpoint was scored on the evaluation host with
+`gpc-evaluate-contact-quality` (56 workers, 50–60 s each) on a frozen subset of
+1,610 ten-second windows over nine motion types (clips chosen per type in
+sha256(name) order up to a window budget). Native MuJoCo, nominal physics,
+clean observations, bare feet, EMA weights, in-corpus windows.
+
+| Iteration | Pass | Quality | Track | Contact | Pelvis check | Missed flights | Crawls | Getups | Other floor | Jumps | Dance | Sports/stunts | Locomotion |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1,000 | 67.0% | 0.533 | 0.650 | 0.769 | 93.7% | 169/171 | 15.5% | 24.1% | 43.0% | 69.0% | 74.2% | 85.3% | 95.2% |
+| 16,000 | 90.5% | 0.731 | 0.795 | 0.911 | 99.9% | 86/171 | 86.0% | 75.0% | 77.5% | 90.7% | 93.4% | 91.3% | 99.2% |
+| 44,000 | 92.1% | 0.753 | 0.808 | 0.925 | 100% | 70/171 | 86.5% | 85.2% | 80.0% | 92.3% | 94.7% | 92.7% | 99.2% |
+| 73,000 | 93.0% | 0.763 | 0.813 | 0.934 | 100% | 48/171 | 88.5% | 88.0% | 81.5% | 93.0% | 95.4% | 94.0% | 99.2% |
+| 104,334 (final) | 92.7% | 0.764 | 0.816 | 0.931 | 100% | 62/171 | 87.5% | 90.7% | 79.0% | 93.0% | 95.4% | 93.3% | 99.2% |
+
+Upper-body/gestures and other advanced clips passed 100% from iteration 1,000.
+The best evaluation was 93.5% at 98,000. Final in-training EMA evaluation:
+normalized return 0.876, success 100%, body position error 3.4 cm, held-out
+8-step model error 2.7 mm. `eval/training_state_preserved` was 1 at all 211
+evaluations.
+
+### Plateau rule and stop
+
+Fixed before launch: from iteration 60,000, a check is flat when the mean
+`eval_train_ema/normalized_return` over the last 20k iterations gains less
+than 0.005 on the 20k before, and the best contact-quality pass rate in the
+last 20k gains less than 0.5 points on the best before. Two consecutive flat
+checks at least 15k iterations apart are a plateau. Checks ran every 2 hours.
+
+| Check | Return gain | Pass-rate gain | Result |
+| --- | --- | --- | --- |
+| 73,500 | 0.0054 | 0.68 points | improving |
+| 89,000 | 0.0036 | 0.25 points | flat |
+| 104,000 | 0.0039 | 0.31 points | flat: plateau |
+
+`touch STOP` ended the run at iteration 104,334 with exit 0, a final
+evaluation, published local checkpoint `step-104334` and `resume.pt`.
+
+| Artifact | Identity |
+| --- | --- |
+| Final policy | `policy_0104334.pt`, sha256 `48c8e12db2160a3ba00bf9311d04b0aebc381199744403bd6bc37c2d3362aa52` |
+| Final `resume.pt` | sha256 `e00f96408c7083f05d87cb7a0deed20bbbe6e89ec4a11de4f021b99aadf1ef00` (6.2 GB) |
+| Run directory | Private dataset `dollhouserobotics/gpc-mjlab-stage1-20261117-backups`, `runs/stage1-full-4ds-20261119/run/`: every native checkpoint, exports, metrics, preservation log, config, corpus manifest and clip list, gzipped log, GPU log |
+| Contact-quality evidence | Same dataset, `runs/stage1-full-4ds-20261119/contact-quality/cq-results.tar.gz`: per-window `windows.jsonl` for every evaluation, the selection, summaries and the newest rollout states |
+| Orb copy | `.amp/in/orb-backup/stage1-full/final/`: final policy (sha256 checked), config, metrics, contact-quality summaries and selection |
+
+Limitations: no overlay renders were made for this run; the metric constants
+are the prototype values; the evaluation is in-corpus with nominal physics.
+The published checkpoints were not opened in the served training view, and no
+RRD recording was saved. Rental at the stop was about 15.6 h per host,
+roughly $12 for training and $9 for evaluation.

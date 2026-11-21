@@ -629,6 +629,16 @@ frozen EMA snapshot, clean nominal physics and a separate environment. Advance
 finishes. Complete pending sweeps before resumable saves. Preserve training
 episodes and RNG. Keep focus RNG and counts in resumable state.
 
+Owner decision, 2026-11-19: the full run on the 15h basic, advanced, floor
+and getups union (24,467 clips, 55.8 h) disables the probe
+(`probe_share=0`). One tile per 300 frames gives 45,150 probe worlds, 11
+times the training environment. That exhausted a 32 GB RTX 5090 at the
+first sweep and would slow training about two to three times. The 10-hour
+campaign corpus needed about 10k worlds. Recent-failure focus is kept, so
+the mix is 70% base and 30% recent. In the 5,000-update confirmation arms,
+probe-only focus scored 74.6% contact-quality pass against 74.6% for the
+baseline.
+
 ## Physical domain randomization
 
 Use the selected combination below, rather than inheriting any source's entire
