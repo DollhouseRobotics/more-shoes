@@ -533,6 +533,57 @@ parity guard on every new plan) and rebuilt this run's plans; checkpoints
 14000, 16200 and 18000 then stood for 12 s from start 0. Earlier Miniverse
 viewings of Stage 2 checkpoints are not representative.
 
+## Full run on the CQ Stage 1 teacher (2026-11-20 to 2026-11-21)
+
+Started on the same host immediately after the Stage 1 run of 2026-11-19
+stopped at its plateau (owner request). This is a Stage 1 teacher, not an
+accepted Stage 1.5 one.
+
+| Item | Value |
+| --- | --- |
+| Host | Vast 61516759: one RTX 5090, EPYC 9655 48 vCPU, 110 GB RAM, $0.761/h |
+| Code | `e5daaa4` (before `63dc17d` and `6489b43`), so the stored config has `attention_math=false` and `latest_interval=200` |
+| Teacher | `runs/stage1-full-4ds-20261119/checkpoints/policy_0104334.pt`, sha256 `48c8e12d…`, `--teacher-status stage1` |
+| Command | `gpc-train-stage2 --motions /root/data/motions --teacher TEACHER --teacher-status stage1 --run-dir runs/stage2-full-4ds-20261120 --iterations 1000000000 --set async_collect=true env_groups=4 latest_interval=200` |
+| Corpus | The Stage 1 run's four-dataset union (24,467 clips, 55.8 h) |
+
+Throughput was about 1.56 s per wall iteration (stream collection). Vast
+stopped the instance once, at about 18:32 UTC on 2026-11-20 with ample credit
+and no cause visible in the container; the run resumed from `resume.pt` at
+12,600. `eval/training_state_preserved` and `eval/teacher_unchanged` were 1 at
+all 129 evaluations.
+
+The plateau rule above ("Plateau rule") was applied unchanged, except that
+the untrained iteration-0 quality evaluation is excluded from the "best
+earlier" values: that prior jitters in place and never falls. Quality was
+flat from the first eligible check; the loss condition held at iteration
+25,874 (200-iteration `prior/loss` 1.994, 0.85% below 5000 iterations
+earlier). SIGINT after numbered checkpoint 26000 stopped the run at 26,014.
+
+| Upright quality | 1000 | 25000 |
+| --- | --- | --- |
+| Free fall/stuck rate (20 s) | 0.095 | 0.047 |
+| 2.4 m/s push fall/stuck rate | 0.119 | 0.050 |
+| 9.8 m/s push recovered rate | 0.677 | 0.672 |
+| Free 10 s root APD | 0.745 m | 0.350 m |
+| Free normalized jerk median | 47.5 | 44.8 |
+
+Held-out training-clip token cross-entropy went from 7.98 at 0 to 2.24 at
+25,800; generation survival there was 0.859 and code agreement with the
+teacher 0.261. These quality numbers beat the earlier width-1024 runs at
+similar iterations, but the teacher, corpus, start clips and data per
+iteration (one GPU here, four before) all differ.
+
+| Artifact | Identity |
+| --- | --- |
+| Final policy | `policy_0026000.pt`, sha256 `7cd923c01063fd508f3fb435491a1bee765a2577ed0871ce6343491515bbc4bb` |
+| Final `resume.pt` | sha256 `703af4d969546f55267addfe5c93a47d73ab3d3c1a57110f007839d8c84ad3e1` |
+| Run directory | Private dataset `dollhouserobotics/gpc-mjlab-stage1-20261117-backups`, `runs/stage2-full-4ds-20261120/run/` |
+| Orb copy | `.amp/in/orb-backup/stage1-full/final2/`: final policy (sha256 checked), config, metrics |
+
+The host was destroyed after the upload was verified. No Miniverse checkpoint
+was opened in the served view or recorded for this run.
+
 ## Speed experiments (2026-11-18 to 2026-11-19)
 
 The owner asked where Stage 2 time goes and whether more GPUs, other
