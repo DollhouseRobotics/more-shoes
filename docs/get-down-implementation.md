@@ -319,3 +319,40 @@ the adapters, frozen prior and tracker) is committed with Git LFS at
 2026-11-13; sha256 also in the `.sha256` next to it), loadable with
 `safe_fall_run.policy_from_state`. Run `git lfs pull` after cloning to fetch
 it.
+
+## Speed experiments (2026-11-20)
+
+Same prior, code, starts bank, host and command form as the Safe-Fall speed
+experiments (see [safe-fall-implementation.md](safe-fall-implementation.md),
+"Speed experiments"), with `gpc-train-get-down`, run B's settings and seed
+1729. The fast recipe is now the `RlftCfg` default. Under it the
+discriminator still samples the latest 1,048,576 policy transitions (16
+rollouts) and makes the same number of updates per transition; the AMP
+kinematics in `step` replay a CUDA graph in every configuration.
+
+| Run | Settings | s/iteration | Settled on-back rate by evaluation (iteration: rate) |
+| --- | --- | --- | --- |
+| `gd-base` | source recipe, options off | 8.01 | 100: 0.81, 200: 0.31, 300: 1.00, 400: 0.88 (54 min) |
+| `gd-opt` | source recipe, options on | 6.24 | 100: 0.75, 200: 0.98 (21 min) |
+| `gd-fast` | fast recipe | 3.11 | 100: 0.99 (5 min), 200: 0.60, 300: 1.00, 400: 0.04, 500: 1.00, 600: 0.97, 700: 0.17 (38 min) |
+
+In evaluations with an on-back rate of at least 0.97, the pelvis settled at
+0.064–0.080 m with a peak floor force of 1.66–2.15 kN, as run B did
+(1.9–2.1 kN). AMP style reward
+in those evaluations was 0.32–0.49.
+
+The fast recipe first lies on its back in a quarter of the wall time. None
+of the three is stable: the evaluation swings between lying down and
+standing in all of them, as run B's did after iteration 1000. The training
+rollouts' on-back fraction swings with it (0.27–0.49 per 50-iteration window
+for `gd-fast`, 0.14–0.56 for `gd-base`, from iteration 50) at a discriminator accuracy of
+0.94–0.96 in both. The swing is a property of the task, not of the recipe,
+and the fast recipe does not fix it. Pick a checkpoint from an evaluation
+with a high on-back rate (as with run B's checkpoint 1000), for example
+`gd-fast` 300 or 500.
+
+Every evaluation preserved the training state (5, 3 and 8). Every export was
+published (gd-base 100–400, gd-opt 100–200, gd-fast 100–700); at most 2 of
+32 parity samples differed by a token. Some native-MuJoCo closed loops ended
+standing (`gd-base` 100 and 200, `gd-opt` 100, `gd-fast` 200 and 400), in
+line with the swings. The runs were stopped with SIGINT.

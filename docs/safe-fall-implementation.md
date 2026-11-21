@@ -319,3 +319,43 @@ the adapters, frozen prior and tracker; Miniverse
 sha256 also in the `.sha256` next to it), loadable with
 `safe_fall_run.policy_from_state`. Run `git lfs pull` after cloning to fetch
 it.
+
+## Speed experiments (2026-11-20)
+
+The fast CoLA recipe, now the `RlftCfg` default (spec "Fast CoLA recipe";
+[rlft-implementation.md](rlft-implementation.md), "Speed experiments"),
+against the source recipe on the same prior and code.
+
+| Item | Value |
+| --- | --- |
+| Prior | `stage2-full-4ds-20261120` checkpoint 17000 (`policy_0017000.pt`, sha256 `8481e0d1…1c56`) |
+| Code | `d3750e1`; the full-batch body kinematics in `inputs` and `step` replay a CUDA graph in every configuration (bitwise equal to eager on simulator states) |
+| Starts | New bank from the fast joystick run on the same prior (`joy-default` checkpoint 500, sha256 `dc4092d5…3098`): `gpc-collect-safe-fall-starts` defaults (4096 envs, 1500 steps, seed 31337), 237,515 states (46,586 standing, 98,328 moving, 92,601 disturbed), 2 terminations, sha256 `6f29019b…e6d7`. Motion archive: the Stage 2 host's prepared archive (24,467 clips) |
+| Host | Vast 61714600, 4 × RTX 5090, EPYC 7742, $2.12/h, one run per GPU |
+| Command | `gpc-train-safe-fall --prior …policy_0017000.pt --motions /root/data/motions --starts /root/data/safe_fall_starts.pt --run-dir runs/<run> --iterations 2000 --set …`, seed 1729 |
+
+| Run | Settings | s/iteration | Settled lying 1.0 | Last evaluation: reward, torso height, peak floor / torso / wrist force |
+| --- | --- | --- | --- | --- |
+| `sf-base` | source recipe, options off | 6.63 | it 200, 22 min | it 500 (56 min): 2.402, 0.122 m, 1.23 / 0 / 0.55 kN |
+| `sf-opt` | source recipe, options on | 4.77 | it 200, 16 min | it 200 (16 min): 2.112, 0.121 m, 1.35 / 0 / 0.69 kN |
+| `sf-fast` | fast recipe | 2.48 | it 100, 4 min | it 800 (34 min): 2.616, 0.068 m, 2.00 / 0.07 / 0.14 kN |
+
+`sf-fast` evaluations, by iteration: reward 2.18 (100), 2.53 (200), 2.57
+(300), 2.60 (400), 2.61 (500–700), 2.62 (800); peak floor force 1.88, 2.19,
+2.12, 2.07, 2.00, 1.95, 2.05, 2.00 kN. It had plateaued by iteration 500,
+about 21 minutes. `sf-base` gained 1% between 400 and 500.
+
+The throughput options alone are 1.39× faster per iteration, and `sf-opt`
+follows `sf-base` (iteration 100: reward 1.39 / 1.47, torso 0.145 / 0.129 m,
+wrist force 0.66 / 0.66 kN). The fast recipe settles in a different pose:
+lower, with less wrist impact and a higher peak floor force. It scores
+higher on the task reward and is close to run B (2.65, 0.053 m, 1.82 kN)
+reached here in 25 minutes instead of 5.8 h. The source recipe on this
+prior lies higher, with a peak floor force near the frozen prior's 1.23 kN
+and wrist impacts of 0.55–0.69 kN. Which pose is safer for the hardware
+needs renders and is not settled by these numbers; one seed per recipe.
+
+Every evaluation preserved the training state (6, 3 and 9). Every export was
+published (sf-base 100–500, sf-opt 100, sf-fast 100–800); at most 1 of 32
+parity samples differed by a token, and every native-MuJoCo closed-loop
+Safe-Fall rollout ended lying. The runs were stopped with SIGINT.

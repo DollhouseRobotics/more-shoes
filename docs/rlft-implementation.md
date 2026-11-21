@@ -527,9 +527,9 @@ of which collection took 2.37 s and PPO 2.74 s. The breakdown:
 
 ### Throughput options
 
-All three are on by default for the joystick task (`ColaCfg`, owner decision
-2026-11-20) and off in `RlftCfg`. Stored configurations that predate them
-resume with them off (`RlftCfg.stored_defaults`).
+All three are on by default for every CoLA task (`RlftCfg`, owner decision
+2026-11-20). Stored configurations that predate them resume with them off
+(`RlftCfg.stored_defaults`).
 
 | Option | Change |
 | --- | --- |
@@ -639,10 +639,12 @@ about 1.5 s on the 5090 ($0.49/h), roughly the same cost per iteration. The
 5090 finishes sooner.
 
 Decision (owner, 2026-11-20): `bf16_prior=true fused_base=true compile=true
-actor_lr=1e-3 rollout_steps=16 minibatch_size=2048` is the joystick default
-(`ColaCfg`). Run it on one 5090 and stop at plateau, about 1000 iterations or
-25–30 minutes. On these
-seeds that matches the plateau of the earlier multi-hour runs. The
+actor_lr=1e-3 rollout_steps=16 minibatch_size=2048` is the default for the
+joystick task and, from the same day, for crouch, Safe-Fall and get-down
+(`RlftCfg`; their results are in each task's implementation document). Run
+it on one 5090 and stop at plateau, about 1000 iterations or 25–30 minutes
+for the joystick task. On these seeds that matches the plateau of the
+earlier multi-hour runs. The
 evaluation has 128 envs, so differences under about 0.05 in success rate
 are noise.
 

@@ -284,3 +284,42 @@ get-down --hold 6`, four sampler seeds), checkpoint 1700 against 1500:
 
 Every seed now walks again after the crouch, gets down and stands up again
 (1.7–2.9 s after switching back) and walks at 0.68–0.81 m/s.
+
+## Speed experiments (2026-11-20)
+
+The fast CoLA recipe, now the `RlftCfg` default (spec "Fast CoLA recipe";
+[rlft-implementation.md](rlft-implementation.md), "Speed experiments"), on
+the crouch task:
+`bf16_prior=true fused_base=true compile=true actor_lr=1e-3
+rollout_steps=16 minibatch_size=2048`. The baseline is the earlier crouch
+recipe on the same code.
+
+| Item | Value |
+| --- | --- |
+| Prior | `stage2-full-4ds-20261120` checkpoint 17000 (`policy_0017000.pt`, sha256 `8481e0d1…1c56`) |
+| Code | `d3750e1` (throughput options and CUDA graphs; the crouch torso-height kinematics replay a CUDA graph in every configuration) |
+| Host | Vast 61714600, 4 × RTX 5090, EPYC 7742, $2.12/h. Four runs shared the host, one per GPU |
+| Command | `gpc-train-crouch --prior …policy_0017000.pt --run-dir runs/<run> --iterations 2000 [--set …]`, seed 1729 unless noted, the usual 128-env 8 s evaluation every 100 iterations |
+| Miniverse | Local run directories served by `miniverse serve` on the host, tunnelled to an orb portal |
+
+| Run | s/iteration | Success ≥ 0.95 | Task reward ≥ 1.8 | Last evaluation: reward, success, pelvis / torso height, heading change, drift |
+| --- | --- | --- | --- | --- |
+| `crouch-base` (source recipe) | 5.09 | it 300, 25.7 min | it 300, 25.7 min | it 300: 1.806, 0.98, 0.528 / 0.701 m, 6.6°, 0.11 m |
+| `crouch-fast` | 1.71 | it 500, 14.8 min | it 300, 8.8 min | it 500: 1.871, 0.96, 0.533 / 0.690 m, 9.5°, 0.11 m |
+| `crouch-fast-s2` (seed 2) | 1.75 | it 300, 8.8 min | it 300, 8.8 min | it 400: 1.847, 0.97, 0.522 / 0.686 m, 9.9°, 0.11 m |
+
+The fast recipe reaches the plateau in 9–15 minutes instead of about 26
+minutes, 2–3× sooner. Almost all of that is the 3× shorter iteration: per
+transition the two recipes progress at about the same rate. The fast runs
+finished slightly higher and with fewer non-foot contacts (0.006 and 0.03
+per step against 0.03), but turned a little more (9.5–9.9° against 6.6°).
+`crouch-fast` evaluation survival was 0.95 at iteration 100 and 1.0 from 200
+on.
+
+Every evaluation preserved the training state. Every export was published
+(crouch-fast 100–500, crouch-fast-s2 100–400, crouch-base 100–300). At most 1
+of 32 parity samples differed by a token, and no native-MuJoCo closed loop
+fell. In crouch-fast export 500 the two closed loops ended at pelvis heights
+0.528 and 0.526 m. The runs were stopped once they had plateaued, to free
+their GPUs. SIGINT to the trainer ends the run without draining its exports,
+so the last numbered checkpoint is the result.

@@ -1288,7 +1288,7 @@ CoLA paper gives the tracking-reward forms and regularizer weights only.
 | KL regularization | Rollout reward minus 0.1 times the prefix-summed KL(adapted || base) at sampled prefixes; PPO adds its direct derivative | G1 gpc |
 | Sampling | Full-support temperature-1 categorical over each token, not the Stage 2 top-p 0.9 nucleus, so PPO ratios are exact | G1 gpc |
 | Episodes | 20 s timeout (bootstrapped); termination after 150 consecutive fallen steps (pelvis below 0.45 m or uprightness below 0.6) or a joint 1 rad beyond its physical range | G1 gpc |
-| PPO | 4096 envs, 32-step rollouts, 4096 minibatches, 2 epochs, gamma 0.99, lambda 0.95, clip 0.2, AdamW 1e-4 for adapters and critic, clip-norm 25, centered (unscaled) advantages, stop actor updates after a minibatch's update KL exceeds 0.03, no entropy bonus. Superseded for new runs by the fast recipe below: 16-step rollouts, 2048 minibatches, actor LR 1e-3 | G1 gpc; fast recipe is ours |
+| PPO | 4096 envs, 32-step rollouts, 4096 minibatches, 2 epochs, gamma 0.99, lambda 0.95, clip 0.2, AdamW 1e-4 for adapters and critic, clip-norm 25, centered (unscaled) advantages, stop actor updates after a minibatch's update KL exceeds 0.03, no entropy bonus. Superseded for new runs by the fast CoLA recipe below: 16-step rollouts, 2048 minibatches, actor LR 1e-3 | G1 gpc; fast recipe is ours |
 | Critic | Four 1024-wide ReLU layers on the clean frame (prior-normalized), command and privileged base velocity, height, fallen-step and command-clock features | G1 gpc, adapted to our frame |
 | Budget | 500 M transitions, about 3800 iterations | G1 gpc target |
 
@@ -1302,12 +1302,14 @@ action times the nominal action scale. No motion corpus or reference teacher
 is used. Engineering choices are recorded in
 [rlft-implementation.md](rlft-implementation.md).
 
-### Fast joystick recipe
+### Fast CoLA recipe
 
 Decision (owner, 2026-11-20): new joystick runs use a faster recipe by
-default. These are our adaptations, not G1 gpc or paper settings; the
-commands, rewards, KL regularization, episodes, critic and the other PPO
-settings above are unchanged.
+default. The owner asked the same day to apply it to the crouch, Safe-Fall
+and get-down tasks, which take the joystick PPO settings; it is the shared
+`RlftCfg` default for all four. These are our adaptations, not G1 gpc,
+Robo-GPC or paper settings. Commands, rewards, KL regularization, episodes,
+critics, discriminators and the other PPO settings are unchanged.
 
 - Actor (adapter) LR 1e-3; the critic stays at 1e-4. The source recipe's
   update KL was about 0.002 against the 0.03 early stop; at 1e-3 it is about
@@ -1324,15 +1326,26 @@ settings above are unchanged.
   replayed from CUDA graphs.
 - Stored run configurations resume with their own values; those written
   before the throughput options resume with them off.
-- The 500 M-transition budget is unchanged as a cap. The validated runs
-  plateaued by about 1000–1500 iterations (25–40 minutes on one RTX 5090),
-  so `--iterations` sets the practical budget.
+- Settings counted in iterations keep their values, so they cover half the
+  transitions: Safe-Fall's and get-down's 500-iteration impact ramp, and
+  checkpoint and evaluation intervals. Get-down's discriminator replay is
+  still the latest 1,048,576 policy transitions (16 rollouts instead of 8),
+  with the same discriminator updates per transition.
+- The transition budgets are unchanged as caps; `--iterations` and the
+  plateau rules set the practical budget.
 
-Evidence, on the `stage2-full-4ds-20261120` 17000 checkpoint: 1.6 s per
-iteration on an RTX 5090 against 5.11 s for the source code and recipe; eval
-reward 2.75 at 5 minutes and 3.5 at 24 minutes, where the source recipe took
-53 minutes to reach 2.75. See
-[rlft-implementation.md](rlft-implementation.md) ("Speed experiments").
+Evidence on the `stage2-full-4ds-20261120` 17000 checkpoint, against the
+source recipe on the same prior and code (one seed per task unless noted):
+
+| Task | s/iteration, source → fast | Result |
+| --- | --- | --- |
+| Joystick | 5.11 → 1.6 (RTX 5090) | Eval reward 2.75 at 5 min and 3.5 at 24 min; the source recipe took 53 min to reach 2.75 |
+| Crouch | 5.09 → 1.71 (shared 4 × 5090) | Success ≥ 0.95 at 9–15 min (two seeds) against 26 min, same final heights |
+| Safe-Fall | 6.63 → 2.48 | Settled lying rate 1.0 at 4 min; task reward 2.61 at 25 min against 2.40 for the source recipe at 56 min. The two recipes settle in different poses: fast lies lower (torso 0.068 m against 0.122 m) with a higher peak floor force (about 2.0 kN against 1.23 kN) and lower peak wrist force (0.14 kN against 0.55 kN), close to the earlier accepted Safe-Fall run (1.82 kN, 0.053 m) |
+| Get-down | 8.01 → 3.11 | Settled on-back rate 0.99 at 5 min against 0.81 at 13 min. Both recipes oscillate between on-back and standing evaluations, as run B did |
+
+See [rlft-implementation.md](rlft-implementation.md) and the task
+implementation documents ("Speed experiments").
 
 ### Idle gaze extension
 

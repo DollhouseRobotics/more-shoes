@@ -19,14 +19,14 @@ class RlftCfg:
   alpha: float = 64.0
   kl_beta: float = 0.1
   num_envs: int = 4096
-  rollout_steps: int = 32
-  minibatch_size: int = 4096
+  rollout_steps: int = 16  # Decision (owner, 2026-11-20): fast recipe; G1 gpc 32
+  minibatch_size: int = 2048  # fast recipe; G1 gpc 4096
   mini_epochs: int = 2
   gamma: float = 0.99
   gae_lambda: float = 0.95
   clip_ratio: float = 0.2
   entropy_coefficient: float = 0.0
-  actor_lr: float = 1e-4
+  actor_lr: float = 1e-3  # fast recipe; G1 gpc 1e-4
   critic_lr: float = 1e-4
   gradient_clip: float = 25.0
   target_update_kl: float = 0.02  # actor updates stop after a minibatch above 1.5x
@@ -45,11 +45,12 @@ class RlftCfg:
   flush_seconds: float = 20.0  # unused since miniverse-sdk 0.9; stored configs still name it
   tf32: bool = True  # transformer matmuls in rollout and PPO alike; decoder/sim FP32
   export_workers: int = 1  # one export (~1 CPU min) per checkpoint interval
-  # Throughput options (docs/rlft-implementation.md, "Speed experiments").
-  # Configurations stored before them resume with all off.
-  bf16_prior: bool = False  # frozen transformer/head Linears in BF16, rollout and PPO alike
-  fused_base: bool = False  # base logits in the rollout's cached pass; PPO reuses its first block
-  compile: bool = False  # torch.compile PPO's teacher-forced logits and the token statistics
+  # Throughput options, on in the fast recipe (docs/rlft-implementation.md,
+  # "Speed experiments"). Configurations stored before them resume with all
+  # off; stored configurations keep their own LR, rollout and minibatch sizes.
+  bf16_prior: bool = True  # frozen transformer/head Linears in BF16, rollout and PPO alike
+  fused_base: bool = True  # base logits in the rollout's cached pass; PPO reuses its first block
+  compile: bool = True  # torch.compile PPO's teacher-forced logits and the token statistics
 
   def validate(self) -> None:
     if (self.num_envs * self.rollout_steps) % self.minibatch_size:
@@ -70,16 +71,6 @@ class RlftCfg:
 
 @dataclass
 class ColaCfg(RlftCfg):
-  # --- Decision (owner, 2026-11-20): fast joystick recipe -------------------
-  # G1 gpc used actor LR 1e-4, 32-step rollouts and 4096 minibatches; stored
-  # configurations keep their values (docs/rlft-implementation.md, "Speed
-  # experiments").
-  actor_lr: float = 1e-3
-  rollout_steps: int = 16
-  minibatch_size: int = 2048
-  bf16_prior: bool = True
-  fused_base: bool = True
-  compile: bool = True
   # --- Source: commands ---------------------------------------------------
   speed_min: float = 0.2
   speed_max: float = 1.5
