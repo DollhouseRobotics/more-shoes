@@ -62,7 +62,8 @@ def build_bundle(
     INITIAL_STATE=SX.initial_state(),
     JOINT_NAMES=list(G1.ACTION_JOINT_NAMES),
     FREE_JOINT=E.FREE_JOINT,
-    OBS_DIM=O.OBS_DIM,
+    OBS_DIM=graph.joints.obs_dim,
+    ACTION_DIM=graph.joints.num,
     HISTORY=O.HISTORY,
     NUM_TOKENS=P.NUM_TOKENS,
     NUM_SEEDS=NUM_SEEDS,
@@ -128,9 +129,9 @@ def build_bundle(
   )
 
 
-def parity_samples(seed: int, count: int = 32) -> list[tuple]:
+def parity_samples(seed: int, count: int = 32, joints: O.PolicyJoints | None = None) -> list[tuple]:
   """The joystick export's random inputs without the command."""
-  return [s[:5] for s in SX.parity_samples(seed, count)]
+  return [s[:5] for s in SX.parity_samples(seed, count, joints)]
 
 
 @torch.no_grad()
@@ -167,6 +168,7 @@ def closed_loop_check(
   scope = dict(np=np, ControllerInitialState=dict, StepResult=StepResult)
   exec(compile((bundle_dir / "policy.py").read_text(), "policy.py", "exec"), scope)
   view = E._Slices(model)
+  j = O.tracker_joints(policy.tracker)
   policy = copy.deepcopy(policy).cpu().eval()
   default_q = X._default_q()
   task = torch.ones(1, 1)
@@ -183,16 +185,16 @@ def closed_loop_check(
     for n in G1.ACTION_JOINT_NAMES:
       data.qpos[view.joint_slice(n)] = init["joint_positions"][n]
     mujoco.mj_forward(model, data)
-    hist, prev = None, torch.zeros(1, 27)
+    hist, prev = None, torch.zeros(1, j.num)
     mismatch, max_diff, fell_at = 0, 0.0, -1
     heights = []
     steps = round(seconds * POLICY_HZ)
     for i in range(steps):
       result = ctrl.step(E._Step(data, view, commands, i))
       s = torch.from_numpy(ctrl.robot_state(E._Step(data, view, {}, i).sim_data))
-      obs = O.actor_observation(s, prev, torch.zeros(1, 27), default_q)
+      obs = O.actor_observation(s, prev, torch.zeros(1, 27), default_q, j)
       hist = (
-        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)
+        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
       )
       tokens, _ = policy.sample(obs, task, torch.from_numpy(ctrl.last_uniform))
       action = policy.decode(tokens, hist)

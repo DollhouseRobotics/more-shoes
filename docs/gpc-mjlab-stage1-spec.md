@@ -247,6 +247,52 @@ selected action clipping, before joint scaling. Use that same action
 convention for smoothness. Joint-calibration bias is specified separately in
 the physical-randomization section.
 
+### Fixed joints removed from the policy interface (owner, 2026-11-21)
+
+Owner decision of 2026-11-21: future runs that hold joints fixed (in practice
+`head_pan_joint` and `head_tilt_joint`) remove them from the learned models
+entirely rather than masking them. This is our adaptation; neither paper has
+fixed joints. Set `Stage1Cfg.fixed_joints`, with a corpus prepared with the
+same `--zero-joints` (`gpc-prepare-motions` records them as `zeroedJoints`, and
+Stage 1 refuses a mismatch).
+`observations.PolicyJoints` defines the controlled joints once, in canonical
+order without the fixed joints, and every policy-facing width follows from it.
+With two fixed joints:
+
+- The action, decoder output and previous action are 25-wide. The actor
+  frame has 25 joint offsets, 25 joint velocities, gyro, gravity and the
+  previous action: 81 scalars, 810 in the ten-frame history. Sensor-noise
+  scales and slices cover only these channels.
+- Encoder frames keep only the controlled joints' reference positions and
+  velocities: 65 scalars per frame, 650 in all.
+- The world model receives a 60-scalar local state and the 25-wide action and
+  predicts 31 velocity deltas: pelvis 6 plus 25 joints. State-error
+  supervision has 62 channels. Analytic integration holds fixed joints at the
+  default pose with zero velocity, because their PD targets stay at the
+  default.
+- Critic features, replay `obs`/`action` and the Stage 2 prior observation use
+  the same widths. Physical context stays 113 (or wider with shoes).
+- The robot, MJCF, corpus (qpos 34, qvel 33), the 67-scalar physical state,
+  kinematics, tracked bodies, rewards and terminations stay 27-joint. At the
+  environment boundary, in real collection and in the imagined step, a
+  25-wide action expands to 27 normalized targets with zero at fixed joints,
+  so their PD targets are the default pose. The action-rate term sums over
+  controlled joints only, which equals the 27-wide sum with zeros.
+- Stage 2 reads the teacher's interface from its stored Stage 1 or 1.5 cfg and
+  records it as `controlled_joints` in the teacher record. CoLA tasks and
+  every export read it from that record. A Stage 1.5 cfg must match its
+  initializing Stage 1 interface.
+- Exported graphs keep the 67-scalar `robot_state` input and the 27-wide
+  `position_targets` output, with fixed joints at the default. `prev_action`,
+  `action`, `past_obs` and `history` have the controlled widths, and
+  controllers receive them as the `ACTION_DIM` and `OBS_DIM` constants.
+
+The 25-DoF run of 2026-11-21 to 2026-11-22 predates this decision: it kept the
+27-wide networks and zeroed the fixed joints' decoder outputs. That code was not
+merged; its checkpoints load only with the branch bundle stored beside them
+(`dollhouserobotics/G1-25-DOF-GPC`, `code/`). Without fixed joints every
+width, state dict and ONNX contract is the full 27-joint one, unchanged.
+
 ## Motion-reference and reward alignment
 
 Use BeyondMimic's body-pose reward alignment for the motion reference,

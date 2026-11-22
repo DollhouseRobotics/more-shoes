@@ -17,8 +17,8 @@ from gpc_mjlab.tasks.safe_fall.rl.safe_fall_env import SafeFallEnv
 
 
 class GetDownEnv(SafeFallEnv):
-  def __init__(self, cfg, num_envs, device, seed, library, bank):
-    super().__init__(cfg, num_envs, device, seed, library, bank)
+  def __init__(self, cfg, num_envs, device, seed, library, bank, joints=None):
+    super().__init__(cfg, num_envs, device, seed, library, bank, joints)
     self.amp_kin = GD.build_amp_kinematics(device)
     self.batch_amp_kin = CudaGraphed(self.amp_kin)  # full-batch step calls
     self.amp_prev = torch.zeros(num_envs, GD.AMP_FRAME_DIM, device=device)

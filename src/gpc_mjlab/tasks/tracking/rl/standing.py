@@ -86,7 +86,8 @@ def standing_check(
   feet = [model.body(n).id for n in FEET]
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
-  noise_scale = O.noise_scale("cpu")
+  j = O.tracker_joints(tracker)
+  noise_scale = O.noise_scale("cpu", j)
   gen = torch.Generator().manual_seed(seed)
   tracker = copy.deepcopy(tracker).cpu().eval()
   kin_torso = copy.deepcopy(kin_torso).cpu()
@@ -111,18 +112,18 @@ def standing_check(
       data.qpos[2] += start_raise_m
       mujoco.mj_forward(model, data)
       feet0 = data.xpos[feet, :2].copy()
-      prev, hist, errs, fell = torch.zeros(1, len(names)), None, [], -1
+      prev, hist, errs, fell = torch.zeros(1, j.num), None, [], -1
       for i in range(steps):
         s = state()
-        obs = O.actor_observation(s, prev, torch.zeros(1, len(names)), default_q)
+        obs = O.actor_observation(s, prev, torch.zeros(1, len(names)), default_q, j)
         if noisy:
           obs = obs + (2.0 * torch.rand(obs.shape, generator=gen) - 1.0) * noise_scale
         hist = (
-          obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)
+          obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
         )
-        a = tracker(O.encoder_features(kin_torso, s, ref, future), hist)
+        a = tracker(O.encoder_features(kin_torso, s, ref, future, j), hist)
         a = a.clamp(-action_clip, action_clip)
-        targets[i, p] = default_q + scale * a[0]
+        targets[i, p] = default_q + scale * j.expand(a)[0]
         alive[i, p] = True
         data.ctrl[:] = targets[i, p].numpy()
         for _ in range(DECIMATION):

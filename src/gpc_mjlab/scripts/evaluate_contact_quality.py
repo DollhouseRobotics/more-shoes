@@ -73,16 +73,17 @@ def _init(
   xml: str,
   clip_v: float,
   reference_offsets: tuple[int, ...],
+  controlled_joints: tuple[str, ...],
 ):
-  from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
   from gpc_mjlab.rl.networks import Tracker
   from gpc_mjlab.tasks.tracking.mdp import observations as O
   from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
   from gpc_mjlab.tasks.tracking.rl import contact_quality as CQ
-  from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, build_kinematics
+  from gpc_mjlab.tasks.tracking.rl.stage1 import build_kinematics
 
   torch.set_num_threads(1)
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, len(G1.ACTION_JOINT_NAMES))
+  j = O.PolicyJoints(controlled_joints)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(tracker_state)
   kin, kin_torso = build_kinematics("cpu")
   model = floor_model(Path(xml))
@@ -129,6 +130,8 @@ def evaluate(args) -> None:
   import multiprocessing
   from concurrent.futures import ProcessPoolExecutor
 
+  from gpc_mjlab.tasks.tracking.mdp import observations as O
+
   clips = json.loads((args.motions / "clips.json").read_text())
   windows = windows_for(clips, args.clips, args.seconds)
   if args.limit:
@@ -152,6 +155,7 @@ def evaluate(args) -> None:
     str(xml),
     state["cfg"]["action_clip"],
     tuple(state["cfg"].get("reference_offsets", range(1, 11))),
+    O.PolicyJoints.from_stage1(state["cfg"]).names,
   )
   with done_path.open("a") as f:
     if args.workers <= 1:

@@ -29,7 +29,6 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl import prior as P
 from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker, tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import observations as O
@@ -38,10 +37,9 @@ from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import stage2_quality as Q
 from gpc_mjlab.tasks.tracking.rl.real_env import RealEnv
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, build_kinematics, evaluation_clips
+from gpc_mjlab.tasks.tracking.rl.stage1 import build_kinematics, evaluation_clips
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
 
-NA = G1.NUM_ACTIONS
 SUM_KEYS = ("episodes/finished", "episodes/failures", "episodes/timeouts", "episodes/clip_ends")
 
 
@@ -62,10 +60,13 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
 
   Contract agreed with the Stage 1.5 implementation: ``tracker`` is a
   ``Tracker(690, 870, 27)`` state dict with its fixed normalizers, ``cfg``
-  holds ``action_clip``, and Stage 1.5 files add ``stage = "1.5"``.
+  holds ``action_clip``, and Stage 1.5 files add ``stage = "1.5"``. With
+  ``fixed_joints`` the widths are the stored cfg's ``PolicyJoints`` and the
+  record lists its ``controlled_joints``.
   """
   state = torch.load(path, map_location="cpu", weights_only=False)
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA)
+  joints = O.PolicyJoints.from_stage1(state["cfg"])
+  tracker = Tracker(joints.encoder_dim, joints.history_dim, joints.num, joints=joints)
   tracker.load_state_dict(tracker_weights(state))
   tracker.eval().requires_grad_(False)
   info = {
@@ -76,6 +77,7 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
     "action_clip": float(state["cfg"]["action_clip"]),
     "reference_offsets": tuple(state["cfg"].get("reference_offsets", range(1, 11))),
     "tracker_digest": tensor_digest(tracker.state_dict().values()),
+    **joints.record(),
   }
   for key in ("init_checkpoint", "init_tracker_digest", "stratification_sha256", "smoke"):
     if key in state:
@@ -277,6 +279,7 @@ class Collector:
     if self.teacher_info["action_clip"] != cfg.action_clip:
       raise ValueError("teacher and Stage 2 action clips differ")
     self.teacher = tracker.to(device)
+    self.joints = O.PolicyJoints.from_teacher(self.teacher_info, device)
     self.lib = MotionLibrary(motions, device, split="train")
     # Expert collection resets uniformly over 1 s bins (the SuperMimic sampler's
     # uniform component); the frozen teacher is not adapted, so no return-based
@@ -295,11 +298,13 @@ class Collector:
       cuda_graphs=cfg.cuda_graphs,
       compile_rewards=cfg.compile_rewards,
       reference_offsets=self.teacher_info["reference_offsets"],
+      joints=self.joints,
     )
     self.transitions = 0
 
   def collect(self, obs: torch.Tensor, tokens: torch.Tensor, codes_out: torch.Tensor) -> dict:
-    """Fill (T, n, 87) frames, (T, n, 4) tokens and (T, n, 16) codes in place.
+    """Fill (T, n, 87) frames (the teacher's frame width), (T, n, 4) tokens and
+    (T, n, 16) codes in place.
 
     Diagnostics accumulate on the device and are read back once per rollout,
     so the collection loop never waits for the GPU.
@@ -330,7 +335,7 @@ class Collector:
       action = action + cfg.action_noise_std * torch.randn_like(action)
       clipped = action.abs() > cfg.action_clip
       action = action.clamp(-cfg.action_clip, cfg.action_clip)
-      obs[t] = history[:, -O.OBS_DIM :]  # current noisy frame incl. executed previous action
+      obs[t] = history[:, -self.joints.obs_dim :]  # current noisy frame incl. executed prev action
       tokens[t] = P.codes_to_tokens(codes)
       codes_out[t] = codes
       out = env.step(action)
@@ -422,10 +427,11 @@ class Stage2Trainer:
       if self.teacher_info["action_clip"] != cfg.action_clip:
         raise ValueError("teacher and Stage 2 action clips differ")
       self.teacher = tracker.to(device)
+    self.joints = O.PolicyJoints.from_teacher(self.teacher_info, device)
     if evaluate:
       self._build_eval(motions)
     self.prior = P.CodePrior(
-      O.OBS_DIM,
+      self.joints.obs_dim,
       cfg.d_model,
       cfg.num_layers,
       cfg.num_heads,
@@ -477,6 +483,7 @@ class Stage2Trainer:
       cuda_graphs=cfg.cuda_graphs,
       compile_rewards=cfg.compile_rewards,
       reference_offsets=self.teacher_info["reference_offsets"],
+      joints=self.joints,
     )
 
   def _record(self, **values) -> None:
@@ -503,7 +510,7 @@ class Stage2Trainer:
     cfg, n = self.cfg, self.cfg.num_envs
     T = cfg.rollout_steps
     bufs = (
-      torch.empty(T, n, O.OBS_DIM, device=self.device),
+      torch.empty(T, n, self.joints.obs_dim, device=self.device),
       torch.empty(T, n, P.NUM_TOKENS, dtype=torch.long, device=self.device),
       torch.empty(T, n, 16, device=self.device),
     )
@@ -533,7 +540,7 @@ class Stage2Trainer:
     read back once per pass; the optimization itself is unchanged. ``between``
     runs on the host after each minibatch is queued (overlapped collection)."""
     cfg = self.cfg
-    x, y = obs.reshape(-1, O.OBS_DIM), tokens.reshape(-1, P.NUM_TOKENS)
+    x, y = obs.reshape(-1, self.joints.obs_dim), tokens.reshape(-1, P.NUM_TOKENS)
     before = torch.cat([p.detach().flatten() for p in self.prior.parameters()])
     self.prior.train()
     rows = []
@@ -692,6 +699,7 @@ class Stage2Trainer:
         action_clip=cfg.action_clip,
         gamma=cfg.gamma,
         seed=seed,
+        joints=self.joints,
       )
       for cond, m in Q.metrics(traj).items():
         for k, v in m.items():
@@ -713,7 +721,7 @@ class Stage2Trainer:
       _, features, history = env.policy_inputs()
       latent, codes, _ = self.teacher.encode(features)
       action = self.teacher.decode(latent, history).clamp(-cfg.action_clip, cfg.action_clip)
-      xs.append(history[:, -O.OBS_DIM :])
+      xs.append(history[:, -self.joints.obs_dim :])
       ys.append(P.codes_to_tokens(codes))
       ms.append(alive.clone())
       out = env.step(action, auto_reset=False)
@@ -765,7 +773,9 @@ class Stage2Trainer:
       _, features, history = env.policy_inputs()
       t0 = time.perf_counter()
       uniform = torch.rand(n, P.NUM_TOKENS, device=self.device)
-      tokens, _ = self.prior.generate(history[:, -O.OBS_DIM :], uniform, cfg.top_p, cfg.temperature)
+      tokens, _ = self.prior.generate(
+        history[:, -self.joints.obs_dim :], uniform, cfg.top_p, cfg.temperature
+      )
       codes = P.tokens_to_codes(tokens)
       action = self.teacher.decode(codes / FSQ_HALF_LEVELS, history)
       action = action.clamp(-cfg.action_clip, cfg.action_clip)

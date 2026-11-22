@@ -62,6 +62,12 @@ class Stage1Cfg:
   # Fine-tune start: a resumable state without replay. Context-input weights it
   # lacks start at zero, normalizers are kept and replay refills by collection.
   init_from: str = ""
+  # Joints removed from the learned models (owner, 2026-11-21: the 25-DoF
+  # policy leaves out head_pan_joint and head_tilt_joint; O.PolicyJoints). The
+  # policy interface has only the controlled joints; its actions expand to 27
+  # PD targets with fixed joints at the default pose. The corpus must be
+  # prepared with the same joints zeroed (--zero-joints).
+  fixed_joints: tuple[str, ...] = ()
   # --- Accepted CQ recipe (owner, 2026-11-18) ---
   reference_offsets: tuple[int, ...] = tuple(range(0, 46, 5))
   reward_scale: float = 0.02

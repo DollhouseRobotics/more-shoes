@@ -21,14 +21,12 @@ from pathlib import Path
 import torch
 import torch.distributed as dist
 
-from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl import prior as P
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import stage2_export as X
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM
 from gpc_mjlab.tasks.tracking.rl.stage1_run import provenance
 from gpc_mjlab.tasks.tracking.rl.stage2 import Stage2Trainer, dist_world
 from gpc_mjlab.tasks.tracking.rl.stage2_async import (
@@ -78,8 +76,9 @@ def export_checkpoint(
   """
   cfg = Stage2Cfg.from_dict(cfg_dict)
   run_dir_p = Path(run_dir)
+  j = O.PolicyJoints.from_teacher(state["teacher"])
   prior = P.CodePrior(
-    O.OBS_DIM,
+    j.obs_dim,
     cfg.d_model,
     cfg.num_layers,
     cfg.num_heads,
@@ -89,7 +88,7 @@ def export_checkpoint(
   )
   prior.load_state_dict(state["prior"])
   prior.eval()
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, G1.NUM_ACTIONS)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(state["tracker"])
   tracker.eval().requires_grad_(False)
   starts = MotionLibrary(Path(motions), "cpu", clip_names=start_names)
@@ -108,7 +107,7 @@ def export_checkpoint(
     embodiment_from=run_dir_p / "bundle" / "source" / "embodiment",
   )
   onnx = Path(info["onnx"])
-  parity = X.parity(graph, onnx, X.parity_samples(starts, it))
+  parity = X.parity(graph, onnx, X.parity_samples(starts, it, joints=j))
   loop = X.closed_loop_check(out, starts, prior, tracker, cfg)
   record = {
     "step": it,
@@ -120,7 +119,7 @@ def export_checkpoint(
     "native_sha256": native_sha256,
     "teacher": state["teacher"] | {"status": teacher_status},
     "parity": parity,
-    "latency": X.latency(onnx),
+    "latency": X.latency(onnx, joints=j),
     "closed_loop": loop,
   }
   (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))

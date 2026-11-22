@@ -210,6 +210,13 @@ def main() -> None:
   parser.add_argument("--output", type=Path, required=True)
   parser.add_argument("--datasets", nargs="+", default=["bones-50h"], choices=sorted(DATASETS))
   parser.add_argument("--skip-download", action="store_true")
+  parser.add_argument(
+    "--zero-joints",
+    nargs="+",
+    default=[],
+    choices=G1.ACTION_JOINT_NAMES,
+    help="hold these joints at zero position and velocity in every reference frame",
+  )
   parser.add_argument("--subset-10h", action="store_true", help="fixed Stage 1 ablation sample")
   parser.add_argument(
     "--selection-only", action="store_true", help="with --subset-10h: metadata only, no tensors"
@@ -241,6 +248,7 @@ def main() -> None:
   model = mujoco.MjModel.from_xml_path(str(G1.mjcf_path()))
   tree = [model.joint(i).name for i in range(1, model.njnt)]
   tree_to_action = np.array([tree.index(n) for n in G1.ACTION_JOINT_NAMES])
+  zeroed = [G1.ACTION_JOINT_NAMES.index(n) for n in args.zero_joints]
   kin = Kinematics(model, G1.ACTION_JOINT_NAMES, G1.TRACKED_BODIES) if selection else None
 
   args.output.mkdir(parents=True, exist_ok=True)
@@ -288,6 +296,10 @@ def main() -> None:
         if Path(names[r["outputIndex"]]).name != Path(r["sourceName"]).name:
           raise ValueError(f"{key}/{file}: manifest/shard name mismatch at {r['outputIndex']}")
       qp, qv, frames = resample_shard(data, tree_to_action, shard_records)
+      for p in qp:
+        p[:, [7 + j for j in zeroed]] = 0.0
+      for v in qv:
+        v[:, [6 + j for j in zeroed]] = 0.0
       for r, p, v, m in zip(shard_records, qp, qv, frames, strict=True):
         clips.append(
           dict(
@@ -357,6 +369,7 @@ def main() -> None:
     hours={k: seconds[k] / 3600 for k in seconds},
     sourceGroups={k: len(v) for k, v in groups.items()},
     excludedClips=[],
+    zeroedJoints=list(args.zero_joints),
     qposSha256=sha256(args.output / "qpos.npy"),
     qvelSha256=sha256(args.output / "qvel.npy"),
     clipsSha256=sha256(args.output / "clips.json"),

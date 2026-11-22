@@ -79,9 +79,11 @@ def rollouts(
   action_clip: float,
   gamma: float,
   seed: int,
+  joints: O.PolicyJoints | None = None,
 ) -> dict:
   """Run every (condition, start, sample) rollout in one batch; return the
-  recorded trajectories on the CPU, shaped (condition, start, sample, frame, ...)."""
+  recorded trajectories on the CPU, shaped (condition, start, sample, frame, ...).
+  ``joints`` is the teacher's policy interface (default all 27 joints)."""
   names = start_clips(motions, starts)
   lib = MotionLibrary(motions, device, clip_names=names)
   conditions = (0.0, *pushes)
@@ -99,6 +101,7 @@ def rollouts(
     reset_perturbation=False,
     nominal_physics=True,
     cuda_graphs=True,
+    joints=joints,
   )
   torch.manual_seed(seed)
   gen = torch.Generator(device=device).manual_seed(seed)
@@ -124,7 +127,7 @@ def rollouts(
       robot.write_root_link_velocity_to_sim(vel, env_ids=ids)
     history = env.history.reshape(env.num_envs, -1)
     uniform = torch.rand(env.num_envs, P.NUM_TOKENS, generator=gen, device=device)
-    tokens, _ = prior.generate(history[:, -O.OBS_DIM :], uniform, top_p, temperature)
+    tokens, _ = prior.generate(history[:, -env.joints.obs_dim :], uniform, top_p, temperature)
     codes = P.tokens_to_codes(tokens)
     action = teacher.decode(codes / FSQ_HALF_LEVELS, history).clamp(-action_clip, action_clip)
     s = env.step(action, auto_reset=False)["transition"]["next_state"]

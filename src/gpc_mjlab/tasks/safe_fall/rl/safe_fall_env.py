@@ -52,8 +52,11 @@ class SafeFallEnv:
     seed: int,
     library: MotionLibrary,
     bank: torch.Tensor,
+    joints: O.PolicyJoints | None = None,
   ):
+    """``joints`` is the frozen decoder's policy interface (default all 27 joints)."""
     self.cfg, self.device, self.num_envs = cfg, device, num_envs
+    self.joints = O.PolicyJoints(device=device) if joints is None else joints
     env_cfg = dollhouse_g1_safe_fall_env_cfg(num_envs, cfg.episode_steps / POLICY_HZ)
     self.env = ManagerBasedRlEnv(env_cfg, device=device)
     self.njmax = env_cfg.sim.njmax
@@ -78,13 +81,13 @@ class SafeFallEnv:
     hard = self.robot.data.joint_pos_limits[0][self.a2t]
     self.soft_lo, self.soft_hi = soft[:, 0].clone(), soft[:, 1].clone()
     self.hard_lo, self.hard_hi = hard[:, 0].clone(), hard[:, 1].clone()
-    self.noise = O.noise_scale(device)
+    self.noise = O.noise_scale(device, self.joints)
     self.ctrl = self.robot.indexing.ctrl_ids
     self.impact_progress = 1.0  # set by the trainer before each collection
     n = num_envs
-    self.history = torch.zeros(n, O.HISTORY, O.OBS_DIM, device=device)
+    self.history = torch.zeros(n, O.HISTORY, self.joints.obs_dim, device=device)
     self.task = torch.zeros(n, M.TASK_FRAMES, M.TASK_FRAME_DIM, device=device)
-    self.prev_action = torch.zeros(n, G1.NUM_ACTIONS, device=device)
+    self.prev_action = torch.zeros(n, self.joints.num, device=device)
     self.ep_len = torch.zeros(n, dtype=torch.long, device=device)
     self.fresh = torch.zeros(n, dtype=torch.bool, device=device)  # no step since reset
     self.ep_return = torch.zeros(n, device=device)
@@ -106,7 +109,7 @@ class SafeFallEnv:
     bias = bias if ids is None else bias[ids]
     if not noisy:
       bias = torch.zeros_like(bias)
-    clean = O.actor_observation(s, prev_action, bias, self.default_q)
+    clean = O.actor_observation(s, prev_action, bias, self.default_q, self.joints)
     return O.add_sensor_noise(clean, self.noise) if noisy else clean
 
   def floor_forces(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -122,7 +125,7 @@ class SafeFallEnv:
       return
     self.env.reset(env_ids=ids)
     s = self.state()[ids]
-    zero = torch.zeros(len(ids), G1.NUM_ACTIONS, device=self.device)
+    zero = torch.zeros(len(ids), self.joints.num, device=self.device)
     self.history[ids] = self._frame(s, zero, ids)[:, None].expand(-1, O.HISTORY, -1)
     frame = M.task_frame(self.kin(s), s)
     self.task[ids] = frame[:, None].expand(-1, M.TASK_FRAMES, -1)
@@ -168,8 +171,9 @@ class SafeFallEnv:
     """
     cfg = self.cfg
     s = self.state()
-    tree_action = torch.empty_like(action)
-    tree_action[:, self.a2t] = action
+    full = self.joints.expand(action)  # fixed joints at the default pose
+    tree_action = torch.empty_like(full)
+    tree_action[:, self.a2t] = full
     self.env.step(tree_action)
     s_next = self.state()
     diverged = NanGuard.detect_nans(self.env.sim.data) | ~torch.isfinite(s_next).all(-1)
@@ -179,7 +183,7 @@ class SafeFallEnv:
     body = self.batch_kin(s_next)
     q = s_next[:, 13:40]
     per_body, total = self.floor_forces()
-    rate = (action - self.prev_action) * self.scale  # physical target change (rad)
+    rate = (action - self.prev_action) * self.joints.select(self.scale)  # target change (rad)
     impact = M.impact_weights(cfg, self.impact_progress)
     reward, terms = M.safe_fall_reward(
       body,

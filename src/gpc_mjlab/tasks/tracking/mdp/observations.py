@@ -11,8 +11,11 @@ from collections.abc import Sequence
 
 import torch
 
+from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 
+# Widths of the full 27-joint policy interface. A policy without its fixed
+# joints (``PolicyJoints``) has the same layouts over fewer joints.
 OBS_DIM = 87
 PREV_ACTION = slice(60, 87)  # previous normalized action channels of a frame
 HISTORY = 10
@@ -36,13 +39,77 @@ def validate_reference_offsets(offsets: Sequence[int]) -> tuple[int, ...]:
   return offsets
 
 
-# Additive uniform sensor-noise half widths per observation block (SM Table A.1).
-NOISE_HALF_WIDTH = (
-  (0, 27, 0.01),  # joint position offsets
-  (27, 54, 0.5),  # joint velocities
-  (54, 57, 0.2),  # IMU angular velocity
-  (57, 60, 0.05),  # projected gravity
-)
+class PolicyJoints:
+  """The canonical joints the learned models observe and command.
+
+  Owner decision 2026-11-21: a Stage 1 run with ``fixed_joints`` drops those
+  joints from every policy-facing width: actions and previous actions, the
+  actor frame, encoder reference terms, the world model's local state, action
+  input and velocity-delta output, critic features and replay. The robot, the
+  67-scalar physical state, kinematics and rewards stay 27-joint; ``expand``
+  turns a controlled-width action into the 27 normalized targets with fixed
+  joints at zero (their default pose).
+  With all 27 joints (the default) every width and calculation is unchanged.
+  """
+
+  def __init__(self, names: Sequence[str] = G1.ACTION_JOINT_NAMES, device="cpu"):
+    unknown = sorted(set(names) - set(G1.ACTION_JOINT_NAMES))
+    if unknown:
+      raise ValueError(f"unknown joints {unknown}")
+    self.names = tuple(n for n in G1.ACTION_JOINT_NAMES if n in names)
+    self.num = len(self.names)
+    self.full = self.num == K.NJ
+    ids = [G1.ACTION_JOINT_NAMES.index(n) for n in self.names]
+    self.index = torch.tensor(ids, dtype=torch.long, device=device)
+    # Canonical joint -> its controlled slot, or ``num`` (a zero pad) when fixed.
+    slots = [ids.index(j) if j in ids else self.num for j in range(K.NJ)]
+    self.slot = torch.tensor(slots, dtype=torch.long, device=device)
+    self.controlled = torch.tensor([j in ids for j in range(K.NJ)], device=device)
+    self.obs_dim = 3 * self.num + 6
+    self.prev_action = slice(2 * self.num + 6, 3 * self.num + 6)
+    self.history_dim = HISTORY * self.obs_dim
+    self.encoder_dim = FUTURE * (15 + 2 * self.num)
+    self.local_dim = 10 + 2 * self.num
+
+  @classmethod
+  def from_stage1(cls, cfg, device="cpu") -> PolicyJoints:
+    """From a ``Stage1Cfg`` or its stored dict; without ``fixed_joints``, all 27."""
+    d = cfg if isinstance(cfg, dict) else cfg.to_dict()
+    fixed = tuple(d.get("fixed_joints") or ())
+    return cls([n for n in G1.ACTION_JOINT_NAMES if n not in fixed], device)
+
+  @classmethod
+  def from_teacher(cls, info: dict, device="cpu") -> PolicyJoints:
+    """From a Stage 2 teacher record (``load_teacher``); older records have all 27."""
+    return cls(info.get("controlled_joints", G1.ACTION_JOINT_NAMES), device)
+
+  def record(self) -> dict:
+    """Teacher-record entry; empty for the full interface, so its records are unchanged."""
+    return {} if self.full else {"controlled_joints": list(self.names)}
+
+  def to(self, device) -> PolicyJoints:
+    return PolicyJoints(self.names, device)
+
+  def select(self, x: torch.Tensor) -> torch.Tensor:
+    """(..., 27) canonical-joint values -> (..., num) controlled-joint values."""
+    return x if self.full else x[..., self.index]
+
+  def expand(self, action: torch.Tensor) -> torch.Tensor:
+    """(..., num) normalized actions -> (..., 27), zero (default pose) at fixed joints."""
+    if self.full:
+      return action
+    pad = torch.cat((action, torch.zeros_like(action[..., :1])), -1)
+    return pad[..., self.slot]
+
+
+def tracker_joints(tracker) -> PolicyJoints:
+  """A ``Tracker``'s policy interface (its ``joints``) on the CPU; None means all 27."""
+  return PolicyJoints() if tracker.joints is None else tracker.joints.to("cpu")
+
+
+# Additive uniform sensor-noise half widths per observation block (SM Table A.1):
+# joint position offsets, joint velocities, IMU angular velocity, projected gravity.
+NOISE_HALF_WIDTH = (0.01, 0.5, 0.2, 0.05)
 
 
 def robot_generalized_state(
@@ -68,11 +135,11 @@ def robot_generalized_state(
   )
 
 
-def noise_scale(device) -> torch.Tensor:
-  s = torch.zeros(OBS_DIM, device=device)
-  for lo, hi, w in NOISE_HALF_WIDTH:
-    s[lo:hi] = w
-  return s
+def noise_scale(device, joints: PolicyJoints | None = None) -> torch.Tensor:
+  """Per-channel half widths of a frame; the previous-action channels are noiseless."""
+  n = K.NJ if joints is None else joints.num
+  blocks = zip((n, n, 3, 3, n), (*NOISE_HALF_WIDTH, 0.0), strict=True)
+  return torch.cat([torch.full((k,), w, device=device) for k, w in blocks])
 
 
 def actor_observation(
@@ -80,22 +147,28 @@ def actor_observation(
   prev_action: torch.Tensor,
   encoder_bias: torch.Tensor,
   default_q: torch.Tensor,
+  joints: PolicyJoints | None = None,
 ) -> torch.Tensor:
-  """Clean 87-scalar proprioceptive frame.
+  """Clean 87-scalar proprioceptive frame (``joints.obs_dim`` without fixed joints).
 
   Joint positions are sensed with the persistent calibration bias and
   expressed relative to the default pose. Gyro and gravity use the pelvis IMU
   frame; the IMU site carries no rotation relative to the pelvis body. There
   is no base linear velocity: the frame needs no state estimation.
+  ``encoder_bias`` and ``default_q`` are 27-joint; ``prev_action`` has the
+  controlled width.
   """
   quat = state[..., 3:7]
   gravity = K.quat_rotate_inv(
     quat, torch.tensor([0.0, 0.0, -1.0], device=state.device).expand_as(state[..., :3])
   )
+  q, v = state[..., 13:40] + encoder_bias - default_q, state[..., 40:67]
+  if joints is not None:
+    q, v = joints.select(q), joints.select(v)
   return torch.cat(
     (
-      state[..., 13:40] + encoder_bias - default_q,
-      state[..., 40:67],
+      q,
+      v,
       state[..., 10:13],
       gravity,
       prev_action,
@@ -108,17 +181,21 @@ def add_sensor_noise(obs: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
   return obs + (2.0 * torch.rand_like(obs) - 1.0) * scale
 
 
-def local_state(state: torch.Tensor) -> torch.Tensor:
-  """Heading- and XY-invariant physical features (64)."""
+def local_state(state: torch.Tensor, joints: PolicyJoints | None = None) -> torch.Tensor:
+  """Heading- and XY-invariant physical features (64; ``joints.local_dim``)."""
   quat = state[..., 3:7]
   down = torch.tensor([0.0, 0.0, -1.0], device=state.device).expand_as(state[..., :3])
+  if joints is None or joints.full:
+    joint_terms = (state[..., 13:67],)
+  else:
+    joint_terms = (joints.select(state[..., 13:40]), joints.select(state[..., 40:67]))
   return torch.cat(
     (
       state[..., 2:3],
       K.quat_rotate_inv(quat, down),
       K.quat_rotate_inv(quat, state[..., 7:10]),
       state[..., 10:13],
-      state[..., 13:67],
+      *joint_terms,
     ),
     -1,
   )
@@ -136,8 +213,10 @@ def encoder_features(
   robot_state: torch.Tensor,
   ref_now: torch.Tensor,
   ref_future: torch.Tensor,
+  joints: PolicyJoints | None = None,
 ) -> torch.Tensor:
-  """BeyondMimic-aligned future reference window (690 scalars).
+  """BeyondMimic-aligned future reference window (690 scalars; ``joints.encoder_dim``
+  with only the controlled joints' reference positions and velocities).
 
   ``robot_state`` and ``ref_now`` are (..., 67); ``ref_future`` holds the
   ten configured policy-frame samples, (..., 10, 67), CQ offsets 0, 5, ..., 45.
@@ -160,8 +239,11 @@ def encoder_features(
   rot6 = rot6.reshape(*rel.shape[:-1], 6)
   lin = (fut.lin_vel[..., None, :] @ Mt)[..., 0, :]
   ang = (fut.ang_vel[..., None, :] @ Mt)[..., 0, :]
-  frames = torch.cat((rel, rot6, lin, ang, ref_future[..., 13:40], ref_future[..., 40:67]), -1)
-  return frames.reshape(*frames.shape[:-2], ENCODER_DIM)
+  q, v = ref_future[..., 13:40], ref_future[..., 40:67]
+  if joints is not None:
+    q, v = joints.select(q), joints.select(v)
+  frames = torch.cat((rel, rot6, lin, ang, q, v), -1)
+  return frames.reshape(*frames.shape[:-2], ENCODER_DIM if joints is None else joints.encoder_dim)
 
 
 def anchor_errors(

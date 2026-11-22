@@ -35,11 +35,8 @@ from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.steering.rl.cola_cfg import ColaCfg
 from gpc_mjlab.tasks.steering.rl.cola_env import PRIVILEGED_DIM, SteeringEnv, floor_states
 from gpc_mjlab.tasks.tracking.mdp import observations as O
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM
 from gpc_mjlab.tasks.tracking.rl.stage2 import code_stats, file_sha256, tensor_digest
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
-
-NA = 27
 
 
 def load_prior(path: Path) -> tuple[P.CodePrior, Tracker, dict]:
@@ -51,11 +48,13 @@ def load_prior(path: Path) -> tuple[P.CodePrior, Tracker, dict]:
   # record config fields this checkout does not define.
   fields = Stage2Cfg.__dataclass_fields__.keys() | {"ff_size"}
   s2 = Stage2Cfg.from_dict({k: v for k, v in state["cfg"].items() if k in fields})
+  # The teacher's policy interface (fewer joints when its fixed joints are removed).
+  j = O.PolicyJoints.from_teacher(state["teacher"])
   prior = P.CodePrior(
-    O.OBS_DIM, s2.d_model, s2.num_layers, s2.num_heads, s2.dropout, s2.norm_ema_decay, s2.norm_clamp
+    j.obs_dim, s2.d_model, s2.num_layers, s2.num_heads, s2.dropout, s2.norm_ema_decay, s2.norm_clamp
   )
   prior.load_state_dict(state["prior"])
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(state["tracker"])
   info = {
     "path": str(path),
@@ -110,7 +109,14 @@ class ColaTrainer:
     # The standard evaluation keeps standing starts, comparable across runs.
     fraction = 0.0 if evaluation else self.cfg.floor_start_fraction
     return SteeringEnv(
-      self.cfg, num_envs, self.device, seed, self.floor, fraction, self.cfg.floor_idle_probability
+      self.cfg,
+      num_envs,
+      self.device,
+      seed,
+      self.floor,
+      fraction,
+      self.cfg.floor_idle_probability,
+      joints=self.joints,
     )
 
   def __init__(
@@ -132,6 +138,7 @@ class ColaTrainer:
     prior, tracker, self.prior_info = load_prior(prior_path)
     if self.prior_info["action_clip"] != cfg.action_clip:
       raise ValueError("Stage 2 and RLFT action clips differ")
+    self.joints = O.PolicyJoints.from_teacher(self.prior_info["teacher"], device)
     self.policy = ColaPolicy(
       prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha, self.task_dim
     ).to(device)
@@ -141,7 +148,7 @@ class ColaTrainer:
     if cfg.compile:
       self.stats_fn = torch.compile(categorical_statistics, dynamic=False)
       self.ppo_logits = torch.compile(self.policy.logits, dynamic=False)
-    width, layers = O.OBS_DIM + self.task_dim + self.privileged_dim, []
+    width, layers = self.joints.obs_dim + self.task_dim + self.privileged_dim, []
     for _ in range(cfg.critic_layers):
       layers += [nn.Linear(width, cfg.critic_width), nn.ReLU()]
       width = cfg.critic_width
@@ -157,7 +164,15 @@ class ColaTrainer:
     self.floor_eval_env = None
     if evaluate and self.floor is not None:
       self.floor_eval_env = SteeringEnv(
-        cfg, cfg.eval_envs, device, cfg.eval_seed + 5, self.floor, 1.0, 1.0, cfg.eval_steps + 1
+        cfg,
+        cfg.eval_envs,
+        device,
+        cfg.eval_seed + 5,
+        self.floor,
+        1.0,
+        1.0,
+        cfg.eval_steps + 1,
+        joints=self.joints,
       )
     self.sampler = torch.Generator(device=device).manual_seed(cfg.seed + 3)
     self.shuffle = torch.Generator(device=device).manual_seed(cfg.seed + 4)

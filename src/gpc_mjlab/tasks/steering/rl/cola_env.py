@@ -81,13 +81,17 @@ class SteeringEnv:
     floor_fraction: float = 0.0,
     floor_idle_probability: float = 0.0,
     floor_idle_steps: int | None = None,
+    *,
+    joints: O.PolicyJoints | None = None,
   ):
     """``floor`` (N, 67) fallen start states, used for ``floor_fraction`` of
     resets; ``floor_idle_probability`` of those start with a stop lasting
-    ``floor_idle_steps`` (default: a sampled idle duration)."""
+    ``floor_idle_steps`` (default: a sampled idle duration). ``joints`` is the
+    frozen decoder's policy interface (default all 27 joints)."""
     self.cfg, self.device, self.num_envs = cfg, device, num_envs
     self.floor, self.floor_fraction = floor, floor_fraction
     self.floor_idle_probability, self.floor_idle_steps = floor_idle_probability, floor_idle_steps
+    self.joints = O.PolicyJoints(device=device) if joints is None else joints
     # Idle gaze: analytic neck and masked neck observation (subclasses such
     # as the crouch environment pass other configs and keep the decoder's neck).
     self.gaze = getattr(cfg, "idle_gaze", False)
@@ -110,7 +114,7 @@ class SteeringEnv:
     hard = self.robot.data.joint_pos_limits[0][self.a2t]
     self.soft_lo, self.soft_hi = soft[:, 0].clone(), soft[:, 1].clone()
     self.hard_lo, self.hard_hi = hard[:, 0].clone(), hard[:, 1].clone()
-    self.noise = O.noise_scale(device)
+    self.noise = O.noise_scale(device, self.joints)
     self.ctrl = self.robot.indexing.ctrl_ids
     self.commands = M.SteeringCommands(num_envs, device, cfg, seed)
     # Head and ankle poses from the clean generalized state (MJLab body
@@ -119,8 +123,8 @@ class SteeringEnv:
     self.kin = Kinematics(mj, G1.ACTION_JOINT_NAMES, GAZE_BODIES).to(device)
     self.bodies = CudaGraphed(self.kin)  # full-batch calls; eager kinematics launch ~700 kernels
     n = num_envs
-    self.history = torch.zeros(n, O.HISTORY, O.OBS_DIM, device=device)
-    self.prev_action = torch.zeros(n, G1.NUM_ACTIONS, device=device)
+    self.history = torch.zeros(n, O.HISTORY, self.joints.obs_dim, device=device)
+    self.prev_action = torch.zeros(n, self.joints.num, device=device)
     self.ep_len = torch.zeros(n, dtype=torch.long, device=device)
     self.ep_return = torch.zeros(n, device=device)
     self.fallen_steps = torch.zeros(n, dtype=torch.long, device=device)
@@ -145,8 +149,8 @@ class SteeringEnv:
     if not noisy:
       bias = torch.zeros_like(bias)
     if self.gaze:
-      s = M.mask_neck(s, prev_action, self.default_q, self.scale)
-    clean = O.actor_observation(s, prev_action, bias, self.default_q)
+      s = M.mask_neck(s, self.joints.expand(prev_action), self.default_q, self.scale)
+    clean = O.actor_observation(s, prev_action, bias, self.default_q, self.joints)
     return O.add_sensor_noise(clean, self.noise) if noisy else clean
 
   def reset(self, ids: torch.Tensor | None = None) -> None:
@@ -169,7 +173,7 @@ class SteeringEnv:
           self.robot, origins, f, start, FLOOR_POSE_RANGE, {}, (-0.05, 0.05), self.a2t
         )
     s = self.state()[ids]
-    zero = torch.zeros(len(ids), G1.NUM_ACTIONS, device=self.device)
+    zero = torch.zeros(len(ids), self.joints.num, device=self.device)
     self.history[ids] = self._frame(s, zero, ids)[:, None].expand(-1, O.HISTORY, -1)
     self.prev_action[ids] = 0.0
     self.ep_len[ids] = 0
@@ -247,15 +251,16 @@ class SteeringEnv:
     target_velocity, target_facing, target_gaze = self.commands.world()
     idle = self.commands.idle()
     # The executed neck follows the gaze command; ``action`` (the decoder's,
-    # including its neck) stays the CoLA's previous action.
-    executed = action
+    # including its neck) stays the CoLA's previous action. Fixed joints
+    # removed from the decoder hold their default pose.
+    executed = self.joints.expand(action)
     if self.gaze:
       neck = M.neck_targets(
         s, self.commands.local(M.yaw_wxyz(s[:, 3:7])), cfg.neck_pan_max, cfg.neck_tilt_max
       )
-      executed = action.clone()
+      executed = executed.clone()
       executed[:, M.NECK] = (neck - self.default_q[M.NECK]) / self.scale[M.NECK]
-    tree_action = torch.empty_like(action)
+    tree_action = torch.empty_like(executed)
     tree_action[:, self.a2t] = executed
     self.env.step(tree_action)
     s_next = self.state()
@@ -267,7 +272,7 @@ class SteeringEnv:
     q = s_next[:, 13:40]
     force = self.contact.data.force.norm(dim=-1)
     contacts = (force > cfg.contact_threshold_n).float().sum(-1)
-    rate = (action - self.prev_action) * self.scale  # physical target change (rad)
+    rate = (action - self.prev_action) * self.joints.select(self.scale)  # target change (rad)
     bodies = self.bodies(s_next)
     head = forward_axis(bodies.quat[:, 0])
     gaze = self.commands.gaze.clone()

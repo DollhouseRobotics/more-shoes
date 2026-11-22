@@ -99,7 +99,9 @@ class SafeFallTrainer(ColaTrainer):
     super().__init__(cfg, prior_path, device, evaluate)
 
   def make_env(self, num_envs: int, seed: int, evaluation: bool) -> SafeFallEnv:
-    return SafeFallEnv(self.cfg, num_envs, self.device, seed, self.library, self.bank_states)
+    return SafeFallEnv(
+      self.cfg, num_envs, self.device, seed, self.library, self.bank_states, self.joints
+    )
 
   def start(self) -> None:
     super().start()
@@ -157,7 +159,7 @@ class SafeFallTrainer(ColaTrainer):
       for step in range(cfg.eval_steps):
         inp = env.inputs()
         if mode == "damping":
-          action = torch.zeros(n, env.a2t.numel(), device=self.device)
+          action = torch.zeros(n, env.joints.num, device=self.device)
           kl = entropy = torch.zeros(n, device=self.device)
         else:
           action, tokens, _, entropy, kl = self.act(inp, gen, base=mode == "base")

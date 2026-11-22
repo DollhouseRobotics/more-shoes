@@ -39,7 +39,7 @@ import torch
 from gpc_mjlab.rl.networks import Tracker, tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.rl import standing as S
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, Stage1Trainer, build_kinematics
+from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer, build_kinematics
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stage1_run import env_device
 
@@ -126,7 +126,8 @@ def main() -> None:
 def standing(args, cfg: Stage1Cfg) -> None:
   path = args.checkpoint or args.run_dir / "resume.pt"
   state = torch.load(path, map_location="cpu", weights_only=False)
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, 27)
+  j = O.PolicyJoints.from_stage1(cfg)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(tracker_weights(state))
   _, kin_torso = build_kinematics("cpu")
   poses_path = args.run_dir / "standing_poses.json"
@@ -178,6 +179,7 @@ def shoes(args, cfg: Stage1Cfg) -> None:
     poses,
     args.workers,
     reference_offsets=cfg.reference_offsets,
+    controlled_joints=O.PolicyJoints.from_stage1(cfg).names,
   )
   report = dict(
     iteration=state.get("iteration"),

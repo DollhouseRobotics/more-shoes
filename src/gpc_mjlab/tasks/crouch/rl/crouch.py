@@ -23,7 +23,7 @@ class CrouchTrainer(ColaTrainer):
   privileged_dim = PRIVILEGED_DIM
 
   def make_env(self, num_envs: int, seed: int, evaluation: bool) -> CrouchEnv:
-    return CrouchEnv(self.cfg, num_envs, self.device, seed)
+    return CrouchEnv(self.cfg, num_envs, self.device, seed, self.joints)
 
   def final_metrics(self, alive: torch.Tensor, info: dict) -> dict[str, float]:
     tol = self.cfg.success_height_error

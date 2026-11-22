@@ -38,8 +38,18 @@ from gpc_mjlab.tasks.tracking.rl import stage2_export as X
 from gpc_mjlab.tasks.tracking.tracking_env_cfg import DECIMATION
 
 PAST_TASK_DIM = (M.TASK_FRAMES - 1) * M.TASK_FRAME_DIM
-INPUTS = X.INPUTS + (("past_task", "float32", [1, PAST_TASK_DIM]),)
-OUTPUTS = X.OUTPUTS + (("task_history", M.TASK_DIM),)
+
+
+def interface(joints: O.PolicyJoints) -> tuple[tuple, tuple]:
+  """The Stage 2 prior contract for ``joints`` plus the task input and output."""
+  inputs, outputs = X.interface(joints)
+  return (
+    inputs + (("past_task", "float32", [1, PAST_TASK_DIM]),),
+    outputs + (("task_history", M.TASK_DIM),),
+  )
+
+
+INPUTS, OUTPUTS = interface(O.PolicyJoints())
 CONTROLLERS = ("Safe fall", "Damping (approximate)")
 SAFE_FALL_LOOK = dict(
   name="GPC safe fall (CoLA)",
@@ -56,15 +66,16 @@ class SafeFallPolicyGraph(nn.Module):
   def __init__(self, policy: ColaPolicy):
     super().__init__()
     self.policy = copy.deepcopy(policy).cpu().eval()
+    self.joints = O.tracker_joints(policy.tracker)
     self.kin = build_kinematics("cpu")
     names = G1.ACTION_JOINT_NAMES
     self.register_buffer("default_q", torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names]))
     self.register_buffer("scale", torch.tensor([G1.ACTION_SCALE[n] for n in names]))
 
   def forward(self, robot_state, past_obs, prev_action, reset, uniform, past_task):
-    keep = 1.0 - reset
+    keep, j = 1.0 - reset, self.joints
     obs = O.actor_observation(
-      robot_state, prev_action * keep, torch.zeros_like(prev_action), self.default_q
+      robot_state, prev_action * keep, torch.zeros_like(j.expand(prev_action)), self.default_q, j
     )
     frame = M.task_frame(self.kin(robot_state), robot_state)
     task = torch.cat((keep * past_task + reset * frame.repeat(1, M.TASK_FRAMES - 1), frame), -1)
@@ -74,7 +85,7 @@ class SafeFallPolicyGraph(nn.Module):
     history = torch.cat((past, obs), -1)
     action = self.policy.decode(tokens, history)
     return (
-      self.default_q + self.scale * action,
+      self.default_q + self.scale * j.expand(action),  # fixed joints at default
       action,
       history,
       codes,
@@ -130,7 +141,8 @@ def build_bundle(
     shutil.copytree(embodiment_from, out / "embodiment")
     actuators = [f"{n}_actuator" for n in G1.ACTION_JOINT_NAMES]
   model_path = out / "models" / "policy.onnx"
-  onnx_sha = X.export_model(graph, model_path, bundle_id, provenance, actuators, INPUTS, OUTPUTS)
+  inputs, outputs = interface(graph.joints)
+  onnx_sha = X.export_model(graph, model_path, bundle_id, provenance, actuators, inputs, outputs)
   start_labels, start_states = named_starts(bank)
   constants = dict(
     START_LABELS=start_labels,
@@ -140,7 +152,8 @@ def build_bundle(
     CONTROLLERS=list(look["controllers"]),
     JOINT_NAMES=list(G1.ACTION_JOINT_NAMES),
     FREE_JOINT=E.FREE_JOINT,
-    OBS_DIM=O.OBS_DIM,
+    OBS_DIM=graph.joints.obs_dim,
+    ACTION_DIM=graph.joints.num,
     HISTORY=O.HISTORY,
     NUM_TOKENS=P.NUM_TOKENS,
     PAST_TASK_DIM=PAST_TASK_DIM,
@@ -209,7 +222,10 @@ def build_bundle(
   )
 
 
-def parity_samples(bank: dict, seed: int, count: int = 32) -> list[tuple]:
+def parity_samples(
+  bank: dict, seed: int, count: int = 32, joints: O.PolicyJoints | None = None
+) -> list[tuple]:
+  joints = O.PolicyJoints() if joints is None else joints
   gen = torch.Generator().manual_seed(seed)
   states = bank["states"]
   out = []
@@ -220,8 +236,8 @@ def parity_samples(bank: dict, seed: int, count: int = 32) -> list[tuple]:
     out.append(
       (
         s.float(),
-        torch.randn(1, X.PAST_DIM, generator=gen),
-        torch.randn(1, 27, generator=gen),
+        torch.randn(1, (O.HISTORY - 1) * joints.obs_dim, generator=gen),
+        torch.randn(1, joints.num, generator=gen),
         torch.tensor([[float(i % 4 == 0)]]),
         torch.rand(1, P.NUM_TOKENS, generator=gen),
         torch.randn(1, PAST_TASK_DIM, generator=gen),
@@ -332,9 +348,9 @@ def closed_loop_check(
       data.qpos[view.joint_slice(n)] = init["joint_positions"][n]
       data.qvel[view.joint_slice(n, True)] = init["joint_velocities"][n]
     mujoco.mj_forward(model, data)
-    past_obs = torch.zeros(1, X.PAST_DIM)
+    past_obs = torch.zeros(1, (O.HISTORY - 1) * graph.joints.obs_dim)
     past_task = torch.zeros(1, PAST_TASK_DIM)
-    prev = torch.zeros(1, 27)
+    prev = torch.zeros(1, graph.joints.num)
     mismatch, max_diff, peak, heights = 0, 0.0, 0.0, []
     steps = round(seconds * 50)
     for i in range(steps):

@@ -22,7 +22,6 @@ from gpc_mjlab.tasks.safe_fall.rl.safe_fall_cfg import SafeFallCfg
 from gpc_mjlab.tasks.steering.rl.cola_run import ColaRun
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.rl import export as E
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
 
 
@@ -32,9 +31,10 @@ def policy_from_state(state: dict) -> ColaPolicy:
   cfg = state["cfg"]
   d = state["prior_info"]["d_model"]
   s2 = Stage2Cfg(d_model=d)
-  prior = P.CodePrior(O.OBS_DIM, d, s2.num_layers, s2.num_heads, s2.dropout)
+  j = O.PolicyJoints.from_teacher(state["prior_info"]["teacher"])
+  prior = P.CodePrior(j.obs_dim, d, s2.num_layers, s2.num_heads, s2.dropout)
   prior.load_state_dict(state["prior"])
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, 27)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(state["tracker"])
   policy = ColaPolicy(prior, tracker, cfg["action_clip"], cfg["rank"], cfg["alpha"], M.TASK_DIM)
   policy.adapters.load_state_dict(state["adapters"])
@@ -67,7 +67,7 @@ def export_checkpoint(
     look=look,
   )
   onnx = Path(info["onnx"])
-  samples = X.parity_samples(bank, it)
+  samples = X.parity_samples(bank, it, joints=graph.joints)
   record = {
     "step": it,
     "label": f"iter-{it}",

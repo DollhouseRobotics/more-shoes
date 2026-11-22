@@ -150,6 +150,7 @@ class RealEnv:
     reward_scale: float = 1.0,
     reward_anchor: int = R.ANCHOR,
     sensor_noise: bool = True,
+    joints: O.PolicyJoints | None = None,
   ):
     """``cuda_graphs`` replays the pure per-step torch calculations (encoder
     features, forward kinematics and rewards) and the reset-time ``set_const`` from CUDA
@@ -161,7 +162,12 @@ class RealEnv:
 
     ``shoe_probability`` puts random shoes on that fraction of resets; starts,
     rewards and failures then use the reference raised by the shoe's ankle
-    raise. ``shoe_context`` appends the shoe parameters to ``context``."""
+    raise. ``shoe_context`` appends the shoe parameters to ``context``.
+
+    ``joints`` is the policy interface: actions, previous actions and the
+    observation history have its width, and ``step`` expands actions to 27
+    targets with fixed joints at the default pose. Default: all 27 joints."""
+    self.joints = O.PolicyJoints(device=device) if joints is None else joints
     self.reference_offsets = O.validate_reference_offsets(reference_offsets)
     cfg = dollhouse_g1_tracking_env_cfg(
       num_envs,
@@ -191,14 +197,14 @@ class RealEnv:
     )
     soft = self.robot.data.soft_joint_pos_limits[0][self.a2t]
     self.soft_lo, self.soft_hi = soft[:, 0].clone(), soft[:, 1].clone()
-    self.noise = O.noise_scale(device)
+    self.noise = O.noise_scale(device, self.joints)
     if not sensor_noise:
       self.noise.zero_()
     ctrl = self.robot.indexing.ctrl_ids
     self.ctrl = ctrl
     n = num_envs
-    self.history = torch.zeros(n, O.HISTORY, O.OBS_DIM, device=device)
-    self.prev_action = torch.zeros(n, G1.NUM_ACTIONS, device=device)
+    self.history = torch.zeros(n, O.HISTORY, self.joints.obs_dim, device=device)
+    self.prev_action = torch.zeros(n, self.joints.num, device=device)
     self.ep_len = torch.zeros(n, dtype=torch.long, device=device)
     self.ep_return = torch.zeros(n, device=device)
     self.ep_disc_return = torch.zeros(n, device=device)
@@ -206,7 +212,9 @@ class RealEnv:
     self.episode = torch.zeros(n, dtype=torch.long, device=device)
     self.next_episode_id = 0
     self.done = torch.zeros(n, dtype=torch.bool, device=device)
-    self._features = lambda s, now, fut: O.encoder_features(self.kin_torso, s, now, fut)
+    self._features = lambda s, now, fut: O.encoder_features(
+      self.kin_torso, s, now, fut, self.joints
+    )
     self._outcome = self._step_outcome
     if compile_rewards:
       self._outcome = torch.compile(self._step_outcome, dynamic=False)
@@ -227,7 +235,9 @@ class RealEnv:
 
   def observe(self, state: torch.Tensor, prev_action: torch.Tensor, ids=None) -> torch.Tensor:
     ctx = self.context if ids is None else self.context[ids]
-    clean = O.actor_observation(state, prev_action, ctx[:, 5 : 5 + G1.NUM_ACTIONS], self.default_q)
+    clean = O.actor_observation(
+      state, prev_action, ctx[:, 5 : 5 + G1.NUM_ACTIONS], self.default_q, self.joints
+    )
     return O.add_sensor_noise(clean, self.noise)
 
   def reset(self, env_ids: torch.Tensor | None = None, assignment=None) -> None:
@@ -238,7 +248,7 @@ class RealEnv:
     self.cmd.assignment = assignment
     self.env.reset(env_ids=env_ids)
     s = self.state()[env_ids]
-    zero = torch.zeros(len(env_ids), G1.NUM_ACTIONS, device=self.device)
+    zero = torch.zeros(len(env_ids), self.joints.num, device=self.device)
     obs = self.observe(s, zero, env_ids)
     self.history[env_ids] = obs[:, None].expand(-1, O.HISTORY, -1)
     self.prev_action[env_ids] = 0.0
@@ -284,15 +294,17 @@ class RealEnv:
     return terms
 
   def step(self, action: torch.Tensor, auto_reset: bool = True) -> dict[str, torch.Tensor]:
-    """Advance one policy step with the executed normalized ``action``.
+    """Advance one policy step with the executed normalized ``action``
+    (controlled width; fixed joints hold their default pose).
 
     Returns the replay transition and per-env step diagnostics. With
     ``auto_reset`` finished episodes update the sampler and are reset.
     """
     s = self.state()
     clip, frame = self.cmd.clip.clone(), self.cmd.frame.clone()
-    tree_action = torch.empty_like(action)
-    tree_action[:, self.a2t] = action
+    full = self.joints.expand(action)
+    tree_action = torch.empty_like(full)
+    tree_action[:, self.a2t] = full
     self.env.step(tree_action)
     s_next = self.state()
     # A diverged world (non-finite physics state) ends its episode as a

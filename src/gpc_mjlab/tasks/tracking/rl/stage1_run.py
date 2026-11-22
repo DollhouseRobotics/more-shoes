@@ -33,7 +33,7 @@ from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import standing as S
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, Stage1Trainer, build_kinematics
+from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer, build_kinematics
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stage2_async import CTX, export_worker_init
 from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry
@@ -142,14 +142,17 @@ def export_policy_checkpoint(
   native: str,
   native_sha256: str,
   reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
+  controlled_joints: tuple[str, ...] = G1.ACTION_JOINT_NAMES,
 ) -> tuple[dict, dict]:
   """Export, parity-, closed-loop- and standing-check one saved tracker.
 
   A pure function of the saved native policy state, so it runs inline or in a
   background CPU process while training continues. Returns the publication
-  ledger record and the export metrics for the checkpoint's own step."""
+  ledger record and the export metrics for the checkpoint's own step.
+  ``controlled_joints`` is the tracker's policy interface (``PolicyJoints``)."""
   run_dir_p = Path(run_dir)
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, G1.NUM_ACTIONS)
+  j = O.PolicyJoints(controlled_joints)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(tracker_state)
   tracker.eval().requires_grad_(False)
   kin, kin_torso = build_kinematics("cpu")
@@ -179,8 +182,8 @@ def export_policy_checkpoint(
     samples.append(
       (
         s,
-        torch.randn(1, E.PAST_DIM, generator=gen),
-        torch.randn(1, 27, generator=gen),
+        torch.randn(1, (O.HISTORY - 1) * j.obs_dim, generator=gen),
+        torch.randn(1, j.num, generator=gen),
         torch.tensor([[float(i % 4 == 0)]]),
         torch.tensor([m]),
         torch.tensor([f]),
@@ -369,6 +372,7 @@ class Stage1Run:
       str(native),
       E.sha256(native),
       self.cfg.reference_offsets,
+      self.trainer.joints.names,
     )
     if self.exporter is None:
       self._finish_export(*export_policy_checkpoint(*args))
@@ -511,7 +515,10 @@ def parse_overrides(pairs: list[str]) -> dict:
     key, value = pair.split("=", 1)
     if key not in types:
       raise KeyError(f"unknown Stage1Cfg field {key}")
-    out[key] = tuple(value.split(",")) if key == "example_clips" else json.loads(value)
+    if key in ("example_clips", "fixed_joints"):
+      out[key] = tuple(v for v in value.split(",") if v)
+    else:
+      out[key] = json.loads(value)
     if key == "reference_offsets":
       if not isinstance(out[key], list) or any(type(v) is not int for v in out[key]):
         raise ValueError("reference_offsets must be a JSON integer array")

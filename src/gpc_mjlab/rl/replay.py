@@ -31,9 +31,18 @@ FLAG_FIELDS = ("failure", "clip_end", "timeout")
 
 
 class Replay:
-  def __init__(self, capacity: int, num_envs: int, device: str, context_dim: int = 113):
+  def __init__(
+    self,
+    capacity: int,
+    num_envs: int,
+    device: str,
+    context_dim: int = 113,
+    action_dim: int = 27,
+    obs_dim: int = O.OBS_DIM,
+  ):
+    """``action_dim`` and ``obs_dim`` are the policy widths (smaller without fixed joints)."""
     self.capacity, self.num_envs, self.device = capacity, num_envs, device
-    dims = FIELDS | {"context": context_dim}
+    dims = FIELDS | {"context": context_dim, "action": action_dim, "obs": obs_dim}
     self.data = {k: torch.zeros(capacity, num_envs, d, device=device) for k, d in dims.items()}
     for k in INDEX_FIELDS:
       self.data[k] = torch.zeros(capacity, num_envs, dtype=torch.int32, device=device)

@@ -35,33 +35,45 @@ from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import stage2_export as X
 from gpc_mjlab.tasks.tracking.tracking_env_cfg import DECIMATION
 
-INPUTS = X.INPUTS + (("command", "float32", [1, ColaCfg().command_dim]),)
-OUTPUTS = X.OUTPUTS
+
+def interface(joints: O.PolicyJoints) -> tuple[tuple, tuple]:
+  """The Stage 2 prior contract for ``joints`` plus the ``command`` input."""
+  inputs, outputs = X.interface(joints)
+  return inputs + (("command", "float32", [1, ColaCfg().command_dim]),), outputs
+
+
+INPUTS, OUTPUTS = interface(O.PolicyJoints())
 
 
 class ColaPolicyGraph(nn.Module):
   def __init__(self, policy: ColaPolicy, cfg: ColaCfg | None = None):
     super().__init__()
     self.policy = copy.deepcopy(policy).cpu().eval()
+    self.joints = O.tracker_joints(policy.tracker)
     gaze = cfg is not None and cfg.idle_gaze
     self.neck_max = (cfg.neck_pan_max, cfg.neck_tilt_max) if gaze else None
+    # A joystick policy without idle gaze takes only velocity and facing, the
+    # first entries of the controller's command; the ONNX input stays 7 wide.
+    self.command_dim = cfg.command_dim if cfg is not None and not gaze else None
     names = G1.ACTION_JOINT_NAMES
     self.register_buffer("default_q", torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names]))
     self.register_buffer("scale", torch.tensor([G1.ACTION_SCALE[n] for n in names]))
 
   def forward(self, robot_state, past_obs, prev_action, reset, uniform, command):
-    keep = 1.0 - reset
+    keep, j = 1.0 - reset, self.joints
     prev = prev_action * keep
     seen = robot_state
     if self.neck_max is not None:
-      seen = M.mask_neck(robot_state, prev, self.default_q, self.scale)
-    obs = O.actor_observation(seen, prev, torch.zeros_like(prev_action), self.default_q)
-    tokens, _ = self.policy.sample(obs, command, uniform)
+      seen = M.mask_neck(robot_state, j.expand(prev), self.default_q, self.scale)
+    bias = torch.zeros_like(j.expand(prev_action))
+    obs = O.actor_observation(seen, prev, bias, self.default_q, j)
+    seen_command = command if self.command_dim is None else command[:, : self.command_dim]
+    tokens, _ = self.policy.sample(obs, seen_command, uniform)
     codes = P.tokens_to_codes(tokens)
     past = keep * past_obs + reset * obs.repeat(1, O.HISTORY - 1)
     history = torch.cat((past, obs), -1)
     action = self.policy.decode(tokens, history)
-    target = self.default_q + self.scale * action
+    target = self.default_q + self.scale * j.expand(action)  # fixed joints at default
     if self.neck_max is not None:
       neck = M.neck_targets(robot_state, command, *self.neck_max)
       target = torch.cat((target[:, : M.NECK.start], neck), -1)
@@ -98,12 +110,14 @@ def build_bundle(
     shutil.copytree(embodiment_from, out / "embodiment")
     actuators = [f"{n}_actuator" for n in G1.ACTION_JOINT_NAMES]
   model_path = out / "models" / "policy.onnx"
-  onnx_sha = X.export_model(graph, model_path, bundle_id, provenance, actuators, INPUTS, OUTPUTS)
+  inputs, outputs = interface(graph.joints)
+  onnx_sha = X.export_model(graph, model_path, bundle_id, provenance, actuators, inputs, outputs)
   constants = dict(
     INITIAL_STATE=initial_state(),
     JOINT_NAMES=list(G1.ACTION_JOINT_NAMES),
     FREE_JOINT=E.FREE_JOINT,
-    OBS_DIM=O.OBS_DIM,
+    OBS_DIM=graph.joints.obs_dim,
+    ACTION_DIM=graph.joints.num,
     HISTORY=O.HISTORY,
     NUM_TOKENS=P.NUM_TOKENS,
     SPEED_MAX=speed_max,
@@ -214,7 +228,8 @@ def build_bundle(
   )
 
 
-def parity_samples(seed: int, count: int = 32) -> list[tuple]:
+def parity_samples(seed: int, count: int = 32, joints: O.PolicyJoints | None = None) -> list[tuple]:
+  joints = O.PolicyJoints() if joints is None else joints
   gen = torch.Generator().manual_seed(seed)
   base = torch.zeros(1, 67)
   base[0, 2], base[0, 3] = 0.76, 1.0
@@ -239,8 +254,8 @@ def parity_samples(seed: int, count: int = 32) -> list[tuple]:
     out.append(
       (
         s,
-        torch.randn(1, X.PAST_DIM, generator=gen),
-        torch.randn(1, 27, generator=gen),
+        torch.randn(1, (O.HISTORY - 1) * joints.obs_dim, generator=gen),
+        torch.randn(1, joints.num, generator=gen),
         torch.tensor([[float(i % 4 == 0)]]),
         torch.rand(1, P.NUM_TOKENS, generator=gen),
         cmd,
@@ -253,16 +268,17 @@ def parity_samples(seed: int, count: int = 32) -> list[tuple]:
 def parity(graph: ColaPolicyGraph, onnx_path: Path, samples: list[tuple]) -> dict[str, float]:
   sess = X._session(onnx_path)
   graph = graph.cpu().eval()
-  worst = {n: 0.0 for n, _ in OUTPUTS}
+  inputs, outputs = interface(graph.joints)
+  worst = {n: 0.0 for n, _ in outputs}
   mismatch = 0
   for sample in samples:
     native = graph(*sample)
-    feeds = {n: t.numpy() for (n, _, _), t in zip(INPUTS, sample, strict=True)}
-    got = sess.run([n for n, _ in OUTPUTS], feeds)
+    feeds = {n: t.numpy() for (n, _, _), t in zip(inputs, sample, strict=True)}
+    got = sess.run([n for n, _ in outputs], feeds)
     if (native[4].numpy() != got[4]).any():
       mismatch += 1
       continue  # a different token makes the downstream outputs incomparable
-    for (n, _), a, b in zip(OUTPUTS, native, got, strict=True):
+    for (n, _), a, b in zip(outputs, native, got, strict=True):
       worst[n] = max(worst[n], float(np.abs(a.numpy() - b).max()))
   return {f"export/parity_max_abs_{n}": v for n, v in worst.items()} | {
     "export/parity_token_mismatch_samples": float(mismatch),
@@ -270,11 +286,15 @@ def parity(graph: ColaPolicyGraph, onnx_path: Path, samples: list[tuple]) -> dic
   }
 
 
-def latency(onnx_path: Path, repeats: int = 50) -> dict[str, float]:
+def latency(
+  onnx_path: Path, repeats: int = 50, joints: O.PolicyJoints | None = None
+) -> dict[str, float]:
   import time
 
   sess = X._session(onnx_path)
-  feeds = {n: t.numpy() for (n, _, _), t in zip(INPUTS, parity_samples(0, 1)[0], strict=True)}
+  joints = O.PolicyJoints() if joints is None else joints
+  sample = parity_samples(0, 1, joints)[0]
+  feeds = {n: t.numpy() for (n, _, _), t in zip(interface(joints)[0], sample, strict=True)}
   for _ in range(3):
     sess.run(None, feeds)
   t0 = time.perf_counter()
@@ -338,6 +358,7 @@ def closed_loop_check(
   scope = dict(np=np, ControllerInitialState=dict, StepResult=StepResult)
   exec(compile((bundle_dir / "policy.py").read_text(), "policy.py", "exec"), scope)
   view = E._Slices(model)
+  j = O.tracker_joints(policy.tracker)
   policy = copy.deepcopy(policy).cpu().eval()
   default_q = X._default_q()
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in G1.ACTION_JOINT_NAMES])
@@ -351,7 +372,7 @@ def closed_loop_check(
   for n in G1.ACTION_JOINT_NAMES:
     data.qpos[view.joint_slice(n)] = init["joint_positions"][n]
   mujoco.mj_forward(model, data)
-  hist, prev = None, torch.zeros(1, 27)
+  hist, prev = None, torch.zeros(1, j.num)
   mismatch, max_diff, fell_at, i = 0, 0.0, -1, 0
   segments = []
   for seconds, stick, facing in script:
@@ -360,12 +381,12 @@ def closed_loop_check(
     for _ in range(round(seconds * 50)):
       result = ctrl.step(E._Step(data, view, commands, i))
       s = torch.from_numpy(ctrl.robot_state(E._Step(data, view, {}, i).sim_data))
-      s = M.mask_neck(s, prev, default_q, scale)
-      obs = O.actor_observation(s, prev, torch.zeros(1, 27), default_q)
+      s = M.mask_neck(s, j.expand(prev), default_q, scale)
+      obs = O.actor_observation(s, prev, torch.zeros(1, 27), default_q, j)
       hist = (
-        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)
+        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
       )
-      cmd = torch.from_numpy(ctrl.last_command)
+      cmd = torch.from_numpy(ctrl.last_command)[:, : policy.adapters[0].gamma.in_features]
       tokens, _ = policy.sample(obs, cmd, torch.from_numpy(ctrl.last_uniform))
       action = policy.decode(tokens, hist)
       if not torch.equal(tokens, torch.from_numpy(ctrl.last_tokens).long()):

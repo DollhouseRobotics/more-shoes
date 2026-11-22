@@ -93,6 +93,7 @@ def track_windows(
   soft_lo, soft_hi = torch.tensor(mid - half).float(), torch.tensor(mid + half).float()
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
+  j = O.tracker_joints(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   index = {c["name"]: i for i, c in enumerate(lib.clips)}
   n = len(windows)
@@ -134,22 +135,22 @@ def track_windows(
   sums = {k: torch.zeros(n) for k in keys}
   targets = torch.zeros(T, n, len(names))
   valid = torch.zeros(T, n, dtype=torch.bool)
-  prev, hist = torch.zeros(n, len(names)), None
+  prev, hist = torch.zeros(n, j.num), None
   offs = torch.tensor(O.validate_reference_offsets(reference_offsets))
   for i in range(T):
     live = alive & (i < steps)
     if not live.any():
       break
     s = state()
-    obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q)
-    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)
+    obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
+    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     f = start + i
     ref_now = lib.state(clip, f).float()
     fut = lib.state(clip[:, None], f[:, None] + offs).float()
-    a = tracker(O.encoder_features(kin_torso, s, ref_now, fut), hist).clamp(
+    a = tracker(O.encoder_features(kin_torso, s, ref_now, fut, j), hist).clamp(
       -action_clip, action_clip
     )
-    targets[i], valid[i] = default_q + scale * a, live
+    targets[i], valid[i] = default_q + scale * j.expand(a), live
     sat = torch.zeros(n)
     for w in torch.nonzero(live)[:, 0].tolist():
       d = datas[w]
@@ -205,11 +206,13 @@ def _init_worker(
   tracker_state: dict,
   action_clip: float,
   reference_offsets: tuple[int, ...],
+  controlled_joints: tuple[str, ...] = G1.ACTION_JOINT_NAMES,
 ) -> None:
-  from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, build_kinematics
+  from gpc_mjlab.tasks.tracking.rl.stage1 import build_kinematics
 
   torch.set_num_threads(1)
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, len(G1.ACTION_JOINT_NAMES))
+  j = O.PolicyJoints(controlled_joints)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(tracker_state)
   kin, kin_torso = build_kinematics("cpu")
   names = sorted({w[0] for w in windows})
@@ -289,9 +292,11 @@ def evaluate_shoes(
   poses: list[dict],
   workers: int,
   reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
+  controlled_joints: tuple[str, ...] = G1.ACTION_JOINT_NAMES,
 ) -> list[dict]:
   """One result per shoe, in order, from ``workers`` processes (in this
-  process when ``workers`` is 1; each worker needs about 1.5 GB)."""
+  process when ``workers`` is 1; each worker needs about 1.5 GB).
+  ``controlled_joints`` is the tracker's policy interface (``PolicyJoints``)."""
   import multiprocessing
   from concurrent.futures import ProcessPoolExecutor
 
@@ -306,13 +311,13 @@ def evaluate_shoes(
     return result
 
   if workers <= 1:
-    _init_worker(motions, windows, tracker_state, action_clip, reference_offsets)
+    _init_worker(motions, windows, tracker_state, action_clip, reference_offsets, controlled_joints)
     return [report(s, _evaluate_one(s, robot_xml, out_dir, poses)) for s in shoes]
   with ProcessPoolExecutor(
     workers,
     mp_context=multiprocessing.get_context("spawn"),
     initializer=_init_worker,
-    initargs=(motions, windows, tracker_state, action_clip, reference_offsets),
+    initargs=(motions, windows, tracker_state, action_clip, reference_offsets, controlled_joints),
   ) as pool:
     futures = [pool.submit(_evaluate_one, s, robot_xml, out_dir, poses) for s in shoes]
     return [report(s, f.result()) for s, f in zip(shoes, futures, strict=True)]

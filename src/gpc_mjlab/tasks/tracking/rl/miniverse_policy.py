@@ -1,7 +1,7 @@
 # ruff: noqa: F821
 # Miniverse controller template for the Stage 1 tracker. The exporter prepends
 # constants (MOTION_LABELS, RESET_STATES, JOINT_NAMES, FREE_JOINT, LENGTHS,
-# OBS_DIM, HISTORY, HIGHPASS); Miniverse supplies np, ControllerInitialState
+# OBS_DIM, ACTION_DIM, HISTORY, HIGHPASS); Miniverse supplies np, ControllerInitialState
 # and StepResult. Not imported by the package.
 #
 # The exported graph owns every numeric step of the trained inference path:
@@ -26,7 +26,7 @@ class Policy:
     self.last_time = -1.0
     self.last_motion = -1
     self.past = np.zeros((1, (HISTORY - 1) * OBS_DIM), dtype=np.float32)
-    self.prev = np.zeros((1, 27), dtype=np.float32)
+    self.prev = np.zeros((1, ACTION_DIM), dtype=np.float32)
 
   def _state(self, index):
     if index < 0 or index >= len(RESET_STATES):
@@ -65,7 +65,7 @@ class Policy:
     reset = step.policy_index == 0 or time <= self.last_time or motion != self.last_motion
     if reset:
       self.frame = 0
-      self.prev = np.zeros((1, 27), dtype=np.float32)
+      self.prev = np.zeros((1, ACTION_DIM), dtype=np.float32)
       self.hp_x = None
     state = self.robot_state(data)
     outputs = self.model.run(
@@ -79,7 +79,7 @@ class Policy:
       }
     )
     target = np.asarray(outputs["position_targets"], dtype=np.float32).reshape(27)
-    action = np.asarray(outputs["action"], dtype=np.float32).reshape(1, 27)
+    action = np.asarray(outputs["action"], dtype=np.float32).reshape(1, ACTION_DIM)
     history = np.asarray(outputs["history"], dtype=np.float32).reshape(1, HISTORY * OBS_DIM)
     reference = np.asarray(outputs["reference"], dtype=np.float32).reshape(67)
     if not (np.isfinite(target).all() and np.isfinite(action).all()):

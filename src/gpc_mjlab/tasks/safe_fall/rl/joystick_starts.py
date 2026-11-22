@@ -69,7 +69,7 @@ def collect(
     raise ValueError(f"{cola} is not a joystick CoLA policy checkpoint")
   policy = _policy_from_state(state).to(device)
   cfg = replace(ColaCfg.from_dict(state["cfg"]), stop_probability=stop_probability)
-  env = SteeringEnv(cfg, num_envs, device, seed)
+  env = SteeringEnv(cfg, num_envs, device, seed, joints=policy.tracker.joints.to(device))
   gen = torch.Generator(device=device).manual_seed(seed + 1)
   torch.manual_seed(seed + 2)
   idx = env.robot.indexing

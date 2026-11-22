@@ -79,6 +79,7 @@ def main() -> None:
         action_clip=cfg.action_clip,
         gamma=cfg.gamma,
         seed=seed,
+        joints=t.joints,
       )
       entry = {
         "checkpoint": str(path),

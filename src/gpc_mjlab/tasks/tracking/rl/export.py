@@ -34,22 +34,31 @@ from gpc_mjlab.tasks.tracking.tracking_env_cfg import DECIMATION, PHYSICS_DT
 
 CONTRACT_KEY = "com.dollhouserobotics.miniverse.simulation_contract"
 PAST_DIM = (O.HISTORY - 1) * O.OBS_DIM
-INPUTS = (
-  ("robot_state", "float32", [1, 67]),
-  ("past_obs", "float32", [1, PAST_DIM]),
-  ("prev_action", "float32", [1, 27]),
-  ("reset", "float32", [1, 1]),
-  ("motion", "int64", [1]),
-  ("frame", "int64", [1]),
-)
-OUTPUTS = (
-  ("position_targets", 27),
-  ("action", 27),
-  ("history", O.HISTORY * O.OBS_DIM),
-  ("fsq_codes", 16),
-  ("reference", 67),
-)
 FREE_JOINT = "floating_base_joint"
+
+
+def interface(joints: O.PolicyJoints) -> tuple[tuple, tuple]:
+  """ONNX inputs and outputs. The robot state, reference and position targets
+  stay 27-joint; ``prev_action``, ``action`` and the history have the policy width."""
+  inputs = (
+    ("robot_state", "float32", [1, 67]),
+    ("past_obs", "float32", [1, (O.HISTORY - 1) * joints.obs_dim]),
+    ("prev_action", "float32", [1, joints.num]),
+    ("reset", "float32", [1, 1]),
+    ("motion", "int64", [1]),
+    ("frame", "int64", [1]),
+  )
+  outputs = (
+    ("position_targets", 27),
+    ("action", joints.num),
+    ("history", joints.history_dim),
+    ("fsq_codes", 16),
+    ("reference", 67),
+  )
+  return inputs, outputs
+
+
+INPUTS, OUTPUTS = interface(O.PolicyJoints())
 
 
 def sha256(path: Path) -> str:
@@ -82,6 +91,7 @@ class InferenceGraph(nn.Module):
     super().__init__()
     self.reference_offsets = O.validate_reference_offsets(reference_offsets)
     self.tracker = copy.deepcopy(tracker).cpu().eval()
+    self.joints = O.tracker_joints(tracker)
     self.kin_torso = copy.deepcopy(kin_torso).cpu()
     bank, lengths = reference_bank(lib, self.reference_offsets)
     self.register_buffer("bank", bank)
@@ -95,19 +105,19 @@ class InferenceGraph(nn.Module):
     self.action_clip = action_clip
 
   def forward(self, robot_state, past_obs, prev_action, reset, motion, frame):
-    keep = 1.0 - reset
+    keep, j = 1.0 - reset, self.joints
     obs = O.actor_observation(
-      robot_state, prev_action * keep, torch.zeros_like(prev_action), self.default_q
+      robot_state, prev_action * keep, torch.zeros_like(j.expand(prev_action)), self.default_q, j
     )
     past = keep * past_obs + reset * obs.repeat(1, O.HISTORY - 1)
     history = torch.cat((past, obs), -1)
     f = torch.minimum(frame, self.lengths[motion] - 1)
     rows = self.bank[motion[0]][f[0] + self.offsets]  # (11, 67)
     ref_now, ref_future = rows[None, 0], rows[None, 1:]
-    features = O.encoder_features(self.kin_torso, robot_state, ref_now, ref_future)
+    features = O.encoder_features(self.kin_torso, robot_state, ref_now, ref_future, j)
     latent, codes, _ = self.tracker.encode(features)
     action = self.tracker.decode(latent, history).clamp(-self.action_clip, self.action_clip)
-    targets = self.default_q + self.scale * action
+    targets = self.default_q + self.scale * j.expand(action)  # fixed joints at default
     return targets, action, history, codes, ref_now
 
 
@@ -119,10 +129,11 @@ def export_onnx(
   graph: InferenceGraph, path: Path, bundle_id: str, provenance: dict, actuator_names: list[str]
 ) -> str:
   graph = graph.cpu().eval()
+  inputs, outputs = interface(graph.joints)
   example = (
     torch.zeros(1, 67),
-    torch.zeros(1, PAST_DIM),
-    torch.zeros(1, 27),
+    torch.zeros(1, (O.HISTORY - 1) * graph.joints.obs_dim),
+    torch.zeros(1, graph.joints.num),
     torch.ones(1, 1),
     torch.zeros(1, dtype=torch.int64),
     torch.zeros(1, dtype=torch.int64),
@@ -134,8 +145,8 @@ def export_onnx(
       graph,
       example,
       str(path),
-      input_names=[n for n, _, _ in INPUTS],
-      output_names=[n for n, _ in OUTPUTS],
+      input_names=[n for n, _, _ in inputs],
+      output_names=[n for n, _ in outputs],
       opset_version=18,
       dynamo=False,
     )
@@ -163,9 +174,9 @@ def export_onnx(
       dict(
         name=n, dtype=t, shape=s, slices=[dict(start=0, length=math.prod(s), provider="constant")]
       )
-      for n, t, s in INPUTS
+      for n, t, s in inputs
     ],
-    outputs=[dict(name=n, dtype="float32", shape=[1, w], role="auxiliary") for n, w in OUTPUTS],
+    outputs=[dict(name=n, dtype="float32", shape=[1, w], role="auxiliary") for n, w in outputs],
     commands=[],
     stateEstimation=dict(mode="simulator-ground-truth"),
     provenance=provenance,
@@ -401,7 +412,8 @@ def build_bundle(
     JOINT_NAMES=list(G1.ACTION_JOINT_NAMES),
     FREE_JOINT=FREE_JOINT,
     LENGTHS=[int(n) for n in lib.lengths.cpu()],
-    OBS_DIM=O.OBS_DIM,
+    OBS_DIM=graph.joints.obs_dim,
+    ACTION_DIM=graph.joints.num,
     HISTORY=O.HISTORY,
     HIGHPASS=J.highpass_coefficients(POLICY_HZ),
   )
@@ -479,13 +491,14 @@ def parity(graph: InferenceGraph, onnx_path: Path, samples: list[tuple]) -> dict
   """Max absolute native/ONNX Runtime differences per output over ``samples``."""
   sess = ort_session(onnx_path)
   graph = graph.cpu().eval()
-  worst = {n: 0.0 for n, _ in OUTPUTS}
+  inputs, outputs = interface(graph.joints)
+  worst = {n: 0.0 for n, _ in outputs}
   code_mismatch = 0
   for sample in samples:
     native = graph(*sample)
-    feeds = {n: t.numpy() for (n, _, _), t in zip(INPUTS, sample, strict=True)}
-    got = sess.run([n for n, _ in OUTPUTS], feeds)
-    for (n, _), a, b in zip(OUTPUTS, native, got, strict=True):
+    feeds = {n: t.numpy() for (n, _, _), t in zip(inputs, sample, strict=True)}
+    got = sess.run([n for n, _ in outputs], feeds)
+    for (n, _), a, b in zip(outputs, native, got, strict=True):
       worst[n] = max(worst[n], float(np.abs(a.numpy() - b).max()))
     code_mismatch += int((native[3].numpy() != got[3]).any())
   return {f"export/parity_max_abs_{n}": v for n, v in worst.items()} | {
@@ -571,6 +584,7 @@ def closed_loop_check(
   scope = dict(np=np, ControllerInitialState=InitialState, StepResult=StepResult)
   exec(compile((bundle_dir / "policy.py").read_text(), "policy.py", "exec"), scope)
   view = _Slices(model)
+  j = O.tracker_joints(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   kin, kin_torso = copy.deepcopy(kin).cpu(), copy.deepcopy(kin_torso).cpu()
   soft = model.jnt_range[[model.joint(n).id for n in G1.ACTION_JOINT_NAMES]]
@@ -595,21 +609,21 @@ def closed_loop_check(
     length = int(lib.lengths[motion])
     steps = min(round(seconds * POLICY_HZ), length - 1)
     clip_t = torch.tensor([motion], device=lib.device)
-    errs, max_action_diff, failed_at, prev_action = [], 0.0, -1, torch.zeros(1, 27)
+    errs, max_action_diff, failed_at, prev_action = [], 0.0, -1, torch.zeros(1, j.num)
     hist = None
     for i in range(steps):
       result = policy.step(_Step(data, view, {"motion": [float(motion)]}, i))
       # training-code path on the same state and clean history
       s = policy_state = torch.from_numpy(policy.robot_state(_Step(data, view, {}, i).sim_data))
-      obs = O.actor_observation(s, prev_action, torch.zeros(1, 27), default_q)
+      obs = O.actor_observation(s, prev_action, torch.zeros(1, 27), default_q, j)
       hist = (
-        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)
+        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
       )
       f = torch.tensor([min(i, length - 1)], device=lib.device)
       offs = torch.tensor(reference_offsets, device=lib.device)
       ref_now = lib.state(clip_t, f).float().cpu()
       fut = lib.state(clip_t[:, None], f[:, None] + offs).float().cpu()
-      action = tracker(O.encoder_features(kin_torso, s, ref_now, fut), hist)
+      action = tracker(O.encoder_features(kin_torso, s, ref_now, fut, j), hist)
       action = action.clamp(-5.0, 5.0)
       max_action_diff = max(
         max_action_diff, float((action - torch.from_numpy(policy.prev)).abs().max())

@@ -74,10 +74,22 @@ def fsq(pre: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
 
 
 class Tracker(nn.Module):
-  """Reference encoder -> 16x7 FSQ -> sensor-history-conditioned decoder."""
+  """Reference encoder -> 16x7 FSQ -> sensor-history-conditioned decoder.
 
-  def __init__(self, encoder_dim: int, history_dim: int, action_dim: int):
+  ``joints`` (an ``observations.PolicyJoints``, not saved with the weights)
+  names the controlled joints of a tracker without its fixed joints, whose
+  action and observation widths are smaller; None means all 27 joints.
+  Exports and downstream stages read it to size their interfaces."""
+
+  def __init__(
+    self,
+    encoder_dim: int,
+    history_dim: int,
+    action_dim: int,
+    joints=None,
+  ):
     super().__init__()
+    self.joints = joints
     widths = (2048, 1024, 512, 256)
     self.encoder_norm = Normalizer(encoder_dim)
     self.history_norm = Normalizer(history_dim)

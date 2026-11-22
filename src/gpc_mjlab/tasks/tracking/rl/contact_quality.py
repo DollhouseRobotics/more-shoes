@@ -310,6 +310,7 @@ def rollout(
   act = [model.actuator(f"{n}_actuator").id for n in names]
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
+  j = O.tracker_joints(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   index = {c["name"]: i for i, c in enumerate(lib.clips)}
   n = len(windows)
@@ -330,19 +331,19 @@ def rollout(
   T = max(steps)
   robot = [state()]
   failed_at = torch.full((n,), -1)
-  prev, hist = torch.zeros(n, len(names)), None
+  prev, hist = torch.zeros(n, j.num), None
   offs = torch.tensor(O.validate_reference_offsets(reference_offsets))
   for i in range(T):
     s = robot[-1]
-    obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q)
-    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, O.OBS_DIM :], obs), -1)
+    obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
+    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     f = start + i
     ref_now = lib.state(clip, f).float()
     fut = lib.state(clip[:, None], f[:, None] + offs).float()
-    a = tracker(O.encoder_features(kin_torso, s, ref_now, fut), hist).clamp(
+    a = tracker(O.encoder_features(kin_torso, s, ref_now, fut, j), hist).clamp(
       -action_clip, action_clip
     )
-    target = default_q + scale * a
+    target = default_q + scale * j.expand(a)
     for w, d in enumerate(datas):
       if i < steps[w]:
         d.ctrl[act] = target[w].numpy()

@@ -44,12 +44,10 @@ from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import stratification as S
 from gpc_mjlab.tasks.tracking.rl.real_env import RealEnv, reference_window
 from gpc_mjlab.tasks.tracking.rl.stage1 import (
-  CRITIC_DIM,
-  HISTORY_DIM,
-  NA,
   Stage1Trainer,
   _grad_norm,
   build_kinematics,
+  critic_dim,
 )
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stage15_cfg import CONTRACT_FIELDS, Stage15Cfg
@@ -146,6 +144,10 @@ class Stage15Trainer(Stage1Trainer):
       if getattr(cfg, k) != getattr(self.init_cfg, k):
         raise ValueError(f"{k}={getattr(cfg, k)} differs from Stage 1 {getattr(self.init_cfg, k)}")
     self.init_iteration = int(state["iteration"])
+    self.joints = j = O.PolicyJoints.from_stage1(self.init_cfg, device)
+    # The saved Stage 1.5 cfg must describe the same policy interface (Stage 2 reads it).
+    if O.PolicyJoints.from_stage1(cfg).names != j.names:
+      raise ValueError("fixed_joints differ from the Stage 1 checkpoint's")
     self.manifest = manifest
     self.n_acq, self.n_con = cfg.role_envs()
 
@@ -182,6 +184,7 @@ class Stage15Trainer(Stage1Trainer):
       reference_offsets=cfg.reference_offsets,
       reward_scale=cfg.reward_scale,
       reward_anchor=cfg.reward_anchor,
+      joints=j,
     )
     groups = S.evaluation_groups(manifest, cfg.eval_clips_per_group)
     self.eval_groups = [(k, len(v)) for k, v in groups.items() if v]
@@ -197,13 +200,14 @@ class Stage15Trainer(Stage1Trainer):
       cfg.gamma,
       int(self.eval_lib.lengths.max()),  # no timeout before clip completion
       reference_offsets=cfg.reference_offsets,
+      joints=j,
     )
 
-    self.tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA).to(device)
+    self.tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j).to(device)
     self.world = WorldModel(
-      O.LOCAL_STATE_DIM, NA, CONTEXT_DIM, SI.INCREMENT_DIM, SI.STATE_ERROR_DIM
+      j.local_dim, j.num, CONTEXT_DIM, SI.increment_dim(j), SI.state_error_dim(j)
     ).to(device)
-    self.critic = Critic(CRITIC_DIM).to(device)
+    self.critic = Critic(critic_dim(j)).to(device)
     self.tracker.load_state_dict(state["tracker"])
     self.world.load_state_dict(state["world"])
     self.critic.load_state_dict(state["critic"])
@@ -221,11 +225,12 @@ class Stage15Trainer(Stage1Trainer):
     self.ema = copy.deepcopy(self.tracker).eval().requires_grad_(False)
     self.ema.load_state_dict(tracker_weights(state))
     del state
-    self.replay = Replay(cfg.replay_capacity, self.n_acq, device)  # acquisition
-    self.replay_con = Replay(cfg.replay_capacity, self.n_con, device)
+    widths = dict(action_dim=j.num, obs_dim=j.obs_dim)
+    self.replay = Replay(cfg.replay_capacity, self.n_acq, device, **widths)  # acquisition
+    self.replay_con = Replay(cfg.replay_capacity, self.n_con, device, **widths)
     self.default_q = self.train_env.default_q
     self.soft_lo, self.soft_hi = self.train_env.soft_lo, self.train_env.soft_hi
-    self.noise = O.noise_scale(device)
+    self.noise = O.noise_scale(device, j)
     self.iteration = 0
     self.vector_steps = 0
     self.normalizers_fitted = True  # Stage 1 normalizers are kept, never refitted
@@ -351,7 +356,7 @@ class Stage15Trainer(Stage1Trainer):
     st = self.replay_con.sample_starts(self.cfg.consolidation_batch, O.HISTORY)
     clip, frame = st["clip"].long(), st["frame"].long()
     ref_now, fut = reference_window(self.lib, clip, frame, self.cfg.reference_offsets)
-    features = O.encoder_features(self.kin_torso, st["state"], ref_now, fut)
+    features = O.encoder_features(self.kin_torso, st["state"], ref_now, fut, self.joints)
     history = st["history"].reshape(len(clip), -1)
     with torch.no_grad():
       _, t_codes, _ = self.teacher.encode(features)
@@ -360,7 +365,7 @@ class Stage15Trainer(Stage1Trainer):
     action = self.tracker.decode(latent, history)
     sq = (action - target).pow(2).sum(-1)
     return sq.mean(), {
-      "consolidation/action_rmse": float(sq.detach().mean().div(NA).sqrt()),
+      "consolidation/action_rmse": float(sq.detach().mean().div(self.joints.num).sqrt()),
       "consolidation/teacher_action_abs_mean": float(target.abs().mean()),
       "consolidation/code_agreement": float((codes.detach() == t_codes).float().mean()),
       "roles/consolidation_samples": float(len(clip)),

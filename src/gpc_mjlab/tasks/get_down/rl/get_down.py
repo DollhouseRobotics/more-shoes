@@ -75,7 +75,9 @@ class GetDownTrainer(SafeFallTrainer):
     self.amp_rows: list[torch.Tensor] | None = None
 
   def make_env(self, num_envs: int, seed: int, evaluation: bool) -> GetDownEnv:
-    return GetDownEnv(self.cfg, num_envs, self.device, seed, self.library, self.bank_states)
+    return GetDownEnv(
+      self.cfg, num_envs, self.device, seed, self.library, self.bank_states, self.joints
+    )
 
   def step_reward(self, out: dict) -> torch.Tensor:
     style = self.cfg.amp_weight * self.disc.style_reward(out["amp"])

@@ -1,7 +1,7 @@
 # ruff: noqa: F821
 # Miniverse controller template for the Safe-Fall CoLA policy. The exporter
 # prepends constants (START_LABELS, RESET_STATES, PUSH_LABELS, PUSHES,
-# CONTROLLERS, JOINT_NAMES, FREE_JOINT, OBS_DIM, HISTORY, NUM_TOKENS,
+# CONTROLLERS, JOINT_NAMES, FREE_JOINT, OBS_DIM, ACTION_DIM, HISTORY, NUM_TOKENS,
 # PAST_TASK_DIM, TASK_FRAME_DIM); Miniverse supplies np, ControllerInitialState
 # and StepResult. Not imported by the package.
 #
@@ -29,7 +29,7 @@ class Policy:
     self.rng = np.random.default_rng(0)
     self.past = np.zeros((1, (HISTORY - 1) * OBS_DIM), dtype=np.float32)
     self.past_task = np.zeros((1, PAST_TASK_DIM), dtype=np.float32)
-    self.prev = np.zeros((1, 27), dtype=np.float32)
+    self.prev = np.zeros((1, ACTION_DIM), dtype=np.float32)
     self.last_uniform = np.zeros((1, NUM_TOKENS), dtype=np.float32)
     self.last_tokens = np.zeros((1, NUM_TOKENS), dtype=np.float32)
 
@@ -86,7 +86,7 @@ class Policy:
     time = float(data.simulation_time)
     reset = step.policy_index == 0 or time <= self.last_time or key != self.last_key
     if reset:
-      self.prev = np.zeros((1, 27), dtype=np.float32)
+      self.prev = np.zeros((1, ACTION_DIM), dtype=np.float32)
       self.rng = np.random.default_rng([start, push])
     state = self.robot_state(data)
     self.last_time, self.last_key = time, key
@@ -110,7 +110,7 @@ class Policy:
       }
     )
     target = np.asarray(outputs["position_targets"], dtype=np.float32).reshape(27)
-    action = np.asarray(outputs["action"], dtype=np.float32).reshape(1, 27)
+    action = np.asarray(outputs["action"], dtype=np.float32).reshape(1, ACTION_DIM)
     history = np.asarray(outputs["history"], dtype=np.float32).reshape(1, HISTORY * OBS_DIM)
     task = np.asarray(outputs["task_history"], dtype=np.float32).reshape(1, -1)
     if not (np.isfinite(target).all() and np.isfinite(action).all()):

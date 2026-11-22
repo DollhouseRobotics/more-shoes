@@ -1,6 +1,6 @@
 # ruff: noqa: F821
 # Miniverse controller template for the joystick CoLA policy. The exporter
-# prepends constants (INITIAL_STATE, JOINT_NAMES, FREE_JOINT, OBS_DIM, HISTORY,
+# prepends constants (INITIAL_STATE, JOINT_NAMES, FREE_JOINT, OBS_DIM, ACTION_DIM, HISTORY,
 # NUM_TOKENS, SPEED_MAX, GAZE); Miniverse supplies np, ControllerInitialState
 # and StepResult. Not imported by the package.
 #
@@ -41,7 +41,7 @@ class Policy:
     self.last_time = -1.0
     self.rng = np.random.default_rng(0)
     self.past = np.zeros((1, (HISTORY - 1) * OBS_DIM), dtype=np.float32)
-    self.prev = np.zeros((1, 27), dtype=np.float32)
+    self.prev = np.zeros((1, ACTION_DIM), dtype=np.float32)
     self.anchor = 0.0
     self.facing = 0.0
     self.last_uniform = np.zeros((1, NUM_TOKENS), dtype=np.float32)
@@ -145,7 +145,7 @@ class Policy:
     time = float(data.simulation_time)
     reset = step.policy_index == 0 or time <= self.last_time
     if reset:
-      self.prev = np.zeros((1, 27), dtype=np.float32)
+      self.prev = np.zeros((1, ACTION_DIM), dtype=np.float32)
       self.rng = np.random.default_rng(0)
       self.gaze_rng = np.random.default_rng(1)
     state = self.robot_state(data)
@@ -162,7 +162,7 @@ class Policy:
       }
     )
     target = np.asarray(outputs["position_targets"], dtype=np.float32).reshape(27)
-    action = np.asarray(outputs["action"], dtype=np.float32).reshape(1, 27)
+    action = np.asarray(outputs["action"], dtype=np.float32).reshape(1, ACTION_DIM)
     history = np.asarray(outputs["history"], dtype=np.float32).reshape(1, HISTORY * OBS_DIM)
     if not (np.isfinite(target).all() and np.isfinite(action).all()):
       raise ValueError("nonfinite policy output")

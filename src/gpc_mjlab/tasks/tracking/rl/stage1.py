@@ -56,9 +56,13 @@ from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
 from gpc_mjlab.tasks.tracking.rl.real_env import RealEnv, reference_window
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 
-NA = G1.NUM_ACTIONS
+NA = G1.NUM_ACTIONS  # full 27-joint policy widths; a run's own are ``PolicyJoints``
 CRITIC_DIM = O.LOCAL_STATE_DIM + CONTEXT_DIM + NA + O.ENCODER_DIM + 6 + 1
 HISTORY_DIM = O.HISTORY * O.OBS_DIM
+
+
+def critic_dim(joints: O.PolicyJoints) -> int:
+  return joints.local_dim + CONTEXT_DIM + joints.num + joints.encoder_dim + 6 + 1
 
 
 def build_kinematics(device: str) -> tuple[Kinematics, Kinematics]:
@@ -122,8 +126,12 @@ class Stage1Trainer:
 
   def __init__(self, cfg: Stage1Cfg, motions: Path, device: str):
     self.cfg, self.device = cfg, device
+    zeroed = json.loads((Path(motions) / "manifest.json").read_text()).get("zeroedJoints", [])
+    if sorted(zeroed) != sorted(cfg.fixed_joints):
+      raise ValueError(f"fixed_joints {list(cfg.fixed_joints)} != corpus zeroedJoints {zeroed}")
     torch.manual_seed(cfg.seed)
     cuda = device.startswith("cuda")
+    self.joints = j = O.PolicyJoints.from_stage1(cfg, device)
     self.graphed = bool(cfg.cuda_graphs and cfg.compile and cuda)
     self.amp_dtype = torch.bfloat16 if (cfg.bf16 and cuda) else None
     self.kin, self.kin_torso = build_kinematics(device)
@@ -144,7 +152,7 @@ class Stage1Trainer:
     # Shoe adaptation: wider context, shoes on a fraction of training resets
     # and an always-shod evaluation env next to the bare one.
     self.ctx_dim = CONTEXT_DIM + (SHOE_DIM if cfg.shoe_context else 0)
-    shoes = dict(shoe_context=cfg.shoe_context, reference_offsets=cfg.reference_offsets)
+    shoes = dict(shoe_context=cfg.shoe_context, reference_offsets=cfg.reference_offsets, joints=j)
     # cuda_graphs: encoder features, rewards and reset-time set_const replay
     # from CUDA graphs, bitwise equal to eager.
     self.train_env = RealEnv(
@@ -222,13 +230,13 @@ class Stage1Trainer:
     devices = [torch.device(device)] if cuda else []
     with torch.random.fork_rng(devices=devices):
       torch.manual_seed(cfg.seed + 100)
-      self.tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA).to(device)
+      self.tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j).to(device)
       torch.manual_seed(cfg.seed + 200)
       self.world = WorldModel(
-        O.LOCAL_STATE_DIM, NA, self.ctx_dim, SI.INCREMENT_DIM, SI.STATE_ERROR_DIM
+        j.local_dim, j.num, self.ctx_dim, SI.increment_dim(j), SI.state_error_dim(j)
       ).to(device)
       torch.manual_seed(cfg.seed + 300)
-      self.critic = Critic(CRITIC_DIM - CONTEXT_DIM + self.ctx_dim).to(device)
+      self.critic = Critic(critic_dim(j) - CONTEXT_DIM + self.ctx_dim).to(device)
     self.critic.VALUE_SCALE = 100.0 * cfg.reward_scale
     self.ema = (
       copy.deepcopy(self.tracker).eval().requires_grad_(False) if cfg.policy_ema_decay else None
@@ -238,13 +246,13 @@ class Stage1Trainer:
     # Graphed updates need fused, capturable Adam with the learning rate held
     # in a device tensor that the schedule fills (same Adam arithmetic).
     self.init_optimizers()
-    self.replay = Replay(cfg.replay_capacity, cfg.num_envs, device, self.ctx_dim)
+    self.replay = Replay(cfg.replay_capacity, cfg.num_envs, device, self.ctx_dim, j.num, j.obs_dim)
     self.default_q = self.train_env.default_q
     self.action_scale = torch.tensor(
       [G1.ACTION_SCALE[n] for n in G1.ACTION_JOINT_NAMES], device=device
     )
     self.soft_lo, self.soft_hi = self.train_env.soft_lo, self.train_env.soft_hi
-    self.noise = O.noise_scale(device)
+    self.noise = O.noise_scale(device, j)
     self.iteration = 0
     self.vector_steps = 0
     self.normalizers_fitted = False
@@ -359,7 +367,7 @@ class Stage1Trainer:
   def critic_features(self, state, prev_action, ctx_n, remaining, ref_now, encoder):
     return torch.cat(
       (
-        O.local_state(state),
+        O.local_state(state, self.joints),
         ctx_n,
         prev_action,
         encoder,
@@ -373,8 +381,8 @@ class Stage1Trainer:
     self, s, hist, prev, ctx_n, bias, lift, ref_now, fut, ref_next, contact, remaining, noise
   ):
     """One differentiable imagined policy step (compiled as a unit)."""
-    cfg = self.cfg
-    enc = O.encoder_features(self.kin_torso, s, ref_now, fut)
+    cfg, j = self.cfg, self.joints
+    enc = O.encoder_features(self.kin_torso, s, ref_now, fut, j)
     feat = self.critic_features(s, prev, ctx_n, remaining, ref_now, enc).detach()
     # The encoder and FSQ stay FP32 so rounding assigns the same codes as the
     # FP32 deployment graph; bf16 moves pre-round values across code boundaries.
@@ -385,20 +393,20 @@ class Stage1Trainer:
     clipped = (action.abs() > cfg.action_clip).float().mean()
     action = action.clamp(-cfg.action_clip, cfg.action_clip)
     with self._amp():
-      inc = self.world.increment(O.local_state(s), action, ctx_n)
-    s_next = SI.compose(s, inc.float())
+      inc = self.world.increment(O.local_state(s, j), action, ctx_n)
+    s_next = SI.compose(s, inc.float(), j, self.default_q)
     ref_next = lift_reference(ref_next, lift)  # target +1 regardless of preview offsets
     r = self.reward_terms(s_next, ref_next, action, prev)["total"]
     if cfg.contact_weight:
       r = r + R.contact_bonus(self.kin(s_next), contact, cfg.contact_weight)
     r = r * cfg.reward_scale
     p_fail = R.soft_failure(s_next, ref_next)
-    obs = O.actor_observation(s_next, action, bias, self.default_q) + noise
+    obs = O.actor_observation(s_next, action, bias, self.default_q, j) + noise
     hist = torch.cat((hist[:, 1:], obs[:, None]), 1)
     return feat, codes.detach(), bounded.detach(), clipped, action, s_next, r, p_fail, hist
 
   def _terminal_features(self, s, prev, ctx_n, ref_now, fut, remaining):
-    enc = O.encoder_features(self.kin_torso, s, ref_now, fut)
+    enc = O.encoder_features(self.kin_torso, s, ref_now, fut, self.joints)
     return self.critic_features(s, prev, ctx_n, remaining, ref_now, enc)
 
   def _record(self, **values) -> None:
@@ -482,7 +490,8 @@ class Stage1Trainer:
     st = self.replay.sample_starts(samples, O.HISTORY)
     clip, frame = st["clip"].long(), st["frame"].long()
     ref_now, fut = reference_window(self.lib, clip, frame, self.cfg.reference_offsets)
-    enc = O.encoder_features(self.kin_torso, st["state"], ref_now, fut)
+    j = self.joints
+    enc = O.encoder_features(self.kin_torso, st["state"], ref_now, fut, j)
     self.tracker.encoder_norm.fit(enc)
     hist = st["history"]
     self.tracker.history_norm.fit(hist.reshape(samples, -1))
@@ -490,22 +499,22 @@ class Stage1Trainer:
     # with training; keep them unscaled.
     hn = self.tracker.history_norm
     for f in range(O.HISTORY):
-      sl = slice(f * O.OBS_DIM + O.PREV_ACTION.start, f * O.OBS_DIM + O.PREV_ACTION.stop)
+      sl = slice(f * j.obs_dim + j.prev_action.start, f * j.obs_dim + j.prev_action.stop)
       hn.mean[sl], hn.std[sl] = 0.0, 1.0
     t, e = self.replay.sample_windows(samples, 1)
     w = self.replay.window(t, e, 1)
     s, s1 = w["state"][:, 0], w["next_state"][:, 0]
-    self.world.local_norm.fit(O.local_state(s))
-    self.world.increment_norm.fit(SI.increment(s, s1), min_std=1e-4)
-    self.world.error_norm.fit(SI.state_error(s, s1), min_std=1e-4)
+    self.world.local_norm.fit(O.local_state(s, j))
+    self.world.increment_norm.fit(SI.increment(s, s1, j), min_std=1e-4)
+    self.world.error_norm.fit(SI.state_error(s, s1, j), min_std=1e-4)
     ctx_n = normalize_context(st["context"])
-    prev = hist[:, -1, O.PREV_ACTION]
+    prev = hist[:, -1, j.prev_action]
     rem = self.remaining(self.lib, clip, frame)
     cf = self.critic_features(st["state"], prev, ctx_n, rem, ref_now, enc)
     self.critic.norm.fit(cf)
     cn = self.critic.norm
-    a = O.LOCAL_STATE_DIM
-    cn.mean[a : a + self.ctx_dim + NA], cn.std[a : a + self.ctx_dim + NA] = 0.0, 1.0
+    a, b = j.local_dim, j.local_dim + self.ctx_dim + j.num
+    cn.mean[a:b], cn.std[a:b] = 0.0, 1.0
     self.normalizers_fitted = True
 
   # --- world model ----------------------------------------------------------
@@ -514,13 +523,14 @@ class Stage1Trainer:
     s = w["state"][:, 0]
     ctx_n = normalize_context(w["context"][:, 0])
     std = self.world.error_norm.std
+    pj = self.joints
     state_loss, preds = 0.0, []
     for j in range(length):
       with self._amp():
-        inc = self.world.increment(O.local_state(s), w["action"][:, j], ctx_n)
-      s = SI.compose(s, inc.float())
+        inc = self.world.increment(O.local_state(s, pj), w["action"][:, j], ctx_n)
+      s = SI.compose(s, inc.float(), pj, self.default_q)
       target = w["next_state"][:, j]
-      err = SI.state_error(target, s) / std
+      err = SI.state_error(target, s, pj) / std
       state_loss = state_loss + (err * err).mean(-1)
       preds.append(s)
     return state_loss, torch.stack(preds, 1)
@@ -575,7 +585,7 @@ class Stage1Trainer:
     ctx_n, bias, lift = normalize_context(ctx), ctx[:, 5 : 5 + NA], shoe_lift(ctx)
     clip, frame = st["clip"].long(), st["frame"].long()
     length = lib.lengths[clip]
-    prev = hist[:, -1, O.PREV_ACTION]
+    prev = hist[:, -1, self.joints.prev_action]
     survival = torch.ones(B, device=self.device)
     valid = torch.ones(B, device=self.device)
     ret = torch.zeros(B, device=self.device)
@@ -589,7 +599,7 @@ class Stage1Trainer:
         if getattr(self, "ref_contact", None) is not None
         else torch.zeros(B, 2, device=self.device)
       )
-      noise = (2.0 * torch.rand(B, O.OBS_DIM, device=self.device) - 1.0) * self.noise
+      noise = (2.0 * torch.rand(B, self.joints.obs_dim, device=self.device) - 1.0) * self.noise
       feat, codes, bounded, clipped, action, s_next, r, p_fail, hist = step(
         s,
         hist,
@@ -1052,7 +1062,8 @@ class Stage1Trainer:
     # Physical target rates of the deterministic eval actions (jitter.py).
     live = traj_t["alive"][1:] & traj_t["alive"][:-1]
     live[: J.SETTLE_STEPS] = False
-    rates = J.target_rate_sums(traj_t["action"] * self.action_scale, live, POLICY_HZ)
+    actions = self.joints.expand(traj_t["action"])
+    rates = J.target_rate_sums(actions * self.action_scale, live, POLICY_HZ)
     available = torch.minimum(
       self.eval_lib.lengths - 1 - starts, torch.full_like(self.eval_lib.lengths, cfg.eval_steps)
     ).float()
@@ -1116,7 +1127,8 @@ class Stage1Trainer:
       ctx_n = normalize_context(traj["context"][t0, e])
       for j in range(k):
         a = traj["action"][t0 + j, e]
-        s = SI.compose(s, self.world.increment(O.local_state(s), a, ctx_n))
+        inc = self.world.increment(O.local_state(s, self.joints), a, ctx_n)
+        s = SI.compose(s, inc, self.joints, self.default_q)
       true = traj["next_state"][t0 + k - 1, e]
       clip, frame = traj["clip"][t0 + k - 1, e].long(), traj["frame"][t0 + k - 1, e].long()
       ref = lift_reference(
@@ -1193,9 +1205,10 @@ class Stage1Trainer:
       self.ema.load_state_dict(state["ema"])
       self.ema_updates = state["ema_updates"]
     self.lr_decay_at = state.get("lr_decay_at")
+    j = self.joints
     at = {
-      "world": O.LOCAL_STATE_DIM + NA + CONTEXT_DIM,  # dynamics input: local | action | context
-      "critic": O.LOCAL_STATE_DIM + CONTEXT_DIM,  # critic features: local | context | ...
+      "world": j.local_dim + j.num + CONTEXT_DIM,  # dynamics input: local | action | context
+      "critic": j.local_dim + CONTEXT_DIM,  # critic features: local | context | ...
     }
     for name, col in at.items():
       net, opt = getattr(self, name), getattr(self, f"opt_{name}")

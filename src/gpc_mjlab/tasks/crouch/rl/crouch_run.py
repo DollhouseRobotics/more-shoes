@@ -17,7 +17,6 @@ from gpc_mjlab.tasks.crouch.rl.crouch_cfg import CrouchCfg
 from gpc_mjlab.tasks.crouch.rl.crouch_env import TASK_DIM
 from gpc_mjlab.tasks.steering.rl.cola_run import ColaRun
 from gpc_mjlab.tasks.tracking.mdp import observations as O
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM
 from gpc_mjlab.tasks.tracking.rl.stage2_cfg import Stage2Cfg
 
 
@@ -25,9 +24,10 @@ def policy_from_state(state: dict) -> ColaPolicy:
   cfg = CrouchCfg.from_dict(state["cfg"])
   d = state["prior_info"]["d_model"]
   s2 = Stage2Cfg(d_model=d)
-  prior = P.CodePrior(O.OBS_DIM, d, s2.num_layers, s2.num_heads, s2.dropout)
+  j = O.PolicyJoints.from_teacher(state["prior_info"]["teacher"])
+  prior = P.CodePrior(j.obs_dim, d, s2.num_layers, s2.num_heads, s2.dropout)
   prior.load_state_dict(state["prior"])
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, 27)
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
   tracker.load_state_dict(state["tracker"])
   policy = ColaPolicy(prior, tracker, cfg.action_clip, cfg.rank, cfg.alpha, TASK_DIM)
   policy.adapters.load_state_dict(state["adapters"])
@@ -59,8 +59,8 @@ def export_checkpoint(run_dir: str, bundle_id: str, state: dict, native: str, sh
     "native": native,
     "native_sha256": sha,
     "prior": state["prior_info"],
-    "parity": X.parity(graph, onnx, X.parity_samples(it)),
-    "latency": X.latency(onnx),
+    "parity": X.parity(graph, onnx, X.parity_samples(it, joints=graph.joints)),
+    "latency": X.latency(onnx, joints=graph.joints),
     "closed_loop": X.closed_loop_check(out, policy, cfg.fallen_height),
   }
   (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))

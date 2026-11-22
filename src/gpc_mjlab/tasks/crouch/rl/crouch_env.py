@@ -13,7 +13,6 @@ from __future__ import annotations
 import torch
 from mjlab.utils.nan_guard import NanGuard
 
-from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl.cuda_graph import CudaGraphed
 from gpc_mjlab.tasks.crouch import mdp as C
 from gpc_mjlab.tasks.crouch.rl.crouch_cfg import CrouchCfg
@@ -29,8 +28,15 @@ PRIVILEGED_DIM = 7
 
 
 class CrouchEnv(SteeringEnv):
-  def __init__(self, cfg: CrouchCfg, num_envs: int, device: str, seed: int):
-    super().__init__(cfg, num_envs, device, seed)
+  def __init__(
+    self,
+    cfg: CrouchCfg,
+    num_envs: int,
+    device: str,
+    seed: int,
+    joints: O.PolicyJoints | None = None,
+  ):
+    super().__init__(cfg, num_envs, device, seed, joints=joints)
     self.commands = None  # no commands
     self.gen = torch.Generator(device=device).manual_seed(seed)  # unused; native-state contract
     self.torso_height = CudaGraphed(C.TorsoHeight().to(device))  # full-batch calls only
@@ -50,7 +56,7 @@ class CrouchEnv(SteeringEnv):
       return
     self.env.reset(env_ids=ids)
     s = self.state()[ids]
-    zero = torch.zeros(len(ids), G1.NUM_ACTIONS, device=self.device)
+    zero = torch.zeros(len(ids), self.joints.num, device=self.device)
     self.history[ids] = self._frame(s, zero, ids)[:, None].expand(-1, O.HISTORY, -1)
     self.prev_action[ids] = 0.0
     self.ep_len[ids] = 0
@@ -99,7 +105,7 @@ class CrouchEnv(SteeringEnv):
     torso = self.torso_height(s_next)
     force = self.contact.data.force.norm(dim=-1)
     contacts = (force > cfg.contact_threshold_n).float().sum(-1)
-    rate = (action - self.prev_action) * self.scale  # physical target change (rad)
+    rate = (action - self.prev_action) * self.joints.select(self.scale)  # target change (rad)
     # qvel's free-joint angular velocity is in the pelvis frame; its linear velocity is world.
     yaw_rate = quat_rotate(s_next[:, 3:7], s_next[:, 10:13])[:, 2]
     planar = s_next[:, 7:9]

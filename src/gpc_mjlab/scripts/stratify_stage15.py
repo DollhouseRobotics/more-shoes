@@ -27,7 +27,7 @@ from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import stratification as S
 from gpc_mjlab.tasks.tracking.rl.real_env import RealEnv
-from gpc_mjlab.tasks.tracking.rl.stage1 import HISTORY_DIM, NA, build_kinematics
+from gpc_mjlab.tasks.tracking.rl.stage1 import build_kinematics
 from gpc_mjlab.tasks.tracking.rl.stage1_run import _git, env_device
 from gpc_mjlab.tasks.tracking.rl.stage15 import stage1_cfg
 
@@ -51,7 +51,8 @@ def main() -> None:
   init = S.freeze_stage1(args.stage1, out / "stage1_init.pt")
   state = torch.load(init["path"], map_location=args.device, weights_only=False)
   cfg = stage1_cfg(state["cfg"])
-  tracker = Tracker(O.ENCODER_DIM, HISTORY_DIM, NA).to(args.device)
+  j = O.PolicyJoints.from_stage1(state["cfg"])
+  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j.to(args.device)).to(args.device)
   tracker.load_state_dict(tracker_weights(state))
   tracker.eval().requires_grad_(False)
   del state
