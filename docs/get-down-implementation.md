@@ -356,3 +356,48 @@ published (gd-base 100–400, gd-opt 100–200, gd-fast 100–700); at most 2 of
 32 parity samples differed by a token. Some native-MuJoCo closed loops ended
 standing (`gd-base` 100 and 200, `gd-opt` 100, `gd-fast` 200 and 400), in
 line with the swings. The runs were stopped with SIGINT.
+
+## Run without state-estimated inputs (2026-11-22)
+
+Decision (owner, 2026-11-22): the get-down CoLA must not depend on state
+estimation. Its task frame (shared with Safe-Fall) is now torso gravity and
+torso angular velocity only, 30-D over five frames instead of 60-D; heights
+and pelvis linear velocity moved to the critic (spec, "No state estimation in
+CoLA inputs"). The exported graph's `past_task` input is 24-D instead of 48-D,
+so a robot runtime built for the earlier get-down needs its export/wrap step
+updated.
+
+| Item | Value |
+| --- | --- |
+| Code | gpc-mjlab `8d29b26` on top of `aaf9166` |
+| Prior | Stage 2 `run/cq-4ds-prior-cbcb` checkpoint 26000 (payload `57bec56e…`) |
+| Starts | Safe-Fall start bank from the upright joystick CoLA checkpoint 1500 (sha256 `b5ed28ed…`) |
+| Command | `gpc-train-get-down --prior …policy_0026000.pt --motions /root/data/motions --starts /root/data/safe_fall_starts.pt --run-dir runs/get-down-noest-cq4ds-26000 --iterations 800 --set numbered_interval=100` |
+| Hardware | Vast RTX 5090 (GPU 1, Safe-Fall on GPU 0), 3.29 s/iteration, 49 min |
+| Control | `run/get-down-cola-cq4ds-9f49` checkpoint 400 (same prior and recipe, 60-D state-estimated input) |
+| Storage | HF `dollhouserobotics/dollhouse-g1-gpc` branch `run/get-down-noest-cq4ds-85c6`, checkpoints 100–800, exports at 700 and 800, latest 700 |
+
+| Evaluation | Reward | AMP style | On back | Settled pelvis | Peak floor force |
+| --- | --- | --- | --- | --- | --- |
+| 100 | 0.04 | 0.68 | 0.94 | 0.08 m | 1.91 kN |
+| 200 | 0.49 | 0.54 | 0.34 | 0.49 m | 1.47 kN |
+| 300 | 0.68 | 0.62 | 0.93 | 0.09 m | 1.90 kN |
+| 400 | 0.57 | 0.39 | 1.00 | 0.07 m | 1.83 kN |
+| 500 | 0.50 | 0.47 | 0.41 | 0.45 m | 1.37 kN |
+| 600 | 0.34 | 0.34 | 0.39 | 0.48 m | 1.44 kN |
+| 700 (selected) | 0.56 | 0.36 | 1.00 | 0.07 m | 1.57 kN |
+| 800 | 0.50 | 0.30 | 1.00 | 0.06 m | 1.57 kN |
+| Control 400 (60-D input) | 0.77 | 0.66 | 0.99 | — | 1.87 kN |
+
+The evaluation swings between lying and standing as in every earlier run.
+Checkpoint 700 was selected: on-back 1.00, reward within 0.02 of the best
+on-back evaluation (400) and lower peak floor force. In the native-MuJoCo
+render from the bundle's ten named start/push conditions every rollout
+settles with the pelvis at 0.064–0.068 m (control 400: 0.064–0.080 m), peak
+floor force 1.03–1.64 kN, mean 1.25 kN (control: 1.37–2.13 kN, mean 1.68 kN).
+The task reward is 28% lower and the AMP style reward fell from 0.68 to
+0.30–0.39 over training (control 0.66), so the motion matches the reference
+get-down less closely. Every evaluation preserved the training state. The
+trained export graph is bitwise invariant to base position, height and linear
+velocity in `robot_state` and responds to the gyro. Not verified: resume from
+the uploaded checkpoint, hardware behavior.

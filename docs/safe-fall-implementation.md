@@ -44,16 +44,21 @@ perturbed-start writer factored out of `MotionCommand`.
 
 ### Task input and critic
 
-- Task frame (12): gravity in the torso frame for orientation (yaw-free);
-  torso (`torso_link`), pelvis and head (`head_tilt_link`) heights; pelvis
-  linear velocity in the pelvis heading frame; torso angular velocity in the
-  torso frame. All from the clean simulator state through the shared forward
-  kinematics, without sensor noise. The five newest frames (current and four
-  before) are the 60-D FiLM input; reset pads with the first frame.
+- Task frame (6, since 2026-11-22): gravity in the torso frame for
+  orientation (yaw-free) and torso angular velocity in the torso frame, both
+  from the IMU and joint encoders through the shared forward kinematics, from
+  the clean simulator state without sensor noise. The five newest frames
+  (current and four before) are the 30-D FiLM input; reset pads with the
+  first frame. Until 2026-11-22 the frame was 12-D (60-D input) and also held
+  the torso, pelvis and head heights and the pelvis linear velocity in the
+  heading frame, which need state estimation on the robot; checkpoints with
+  that input are refused when loaded.
 - The frozen prior input is the noisy Stage 1 frame with calibration bias, as
   in joystick RLFT.
 - Critic: prior-normalized clean frame, the task input, and the episode
-  clock, torso forward-z and pelvis uprightness.
+  clock, torso forward-z, pelvis uprightness, and (privileged, since
+  2026-11-22) the torso, pelvis and head heights and the heading-frame pelvis
+  linear velocity.
 
 ### Reward forms
 
@@ -359,3 +364,39 @@ Every evaluation preserved the training state (6, 3 and 9). Every export was
 published (sf-base 100–500, sf-opt 100, sf-fast 100–800); at most 1 of 32
 parity samples differed by a token, and every native-MuJoCo closed-loop
 Safe-Fall rollout ended lying. The runs were stopped with SIGINT.
+
+## Run without state-estimated inputs (2026-11-22)
+
+Retrained with the 30-D proprioceptive task input (see "Task input and
+critic") because the Get-down CoLA, which shares the task frame, had to drop
+state estimation (spec, "No state estimation in CoLA inputs").
+
+| Item | Value |
+| --- | --- |
+| Code | gpc-mjlab `8d29b26` (task frame change) on top of `aaf9166` |
+| Prior | Stage 2 `run/cq-4ds-prior-cbcb` checkpoint 26000 (payload `57bec56e…`) |
+| Starts | `gpc-collect-safe-fall-starts` defaults from the upright joystick CoLA checkpoint 1500 (`run/joystick-upright-cq4ds-07d7`, payload `b6c27e2d…`); bank sha256 `b5ed28ed…` |
+| Motions | bones-15h-basic, bones-advanced, bones-floor, g1-getups |
+| Command | `gpc-train-safe-fall --prior …policy_0026000.pt --motions /root/data/motions --starts /root/data/safe_fall_starts.pt --run-dir runs/safe-fall-noest-cq4ds-26000 --iterations 1000` |
+| Hardware | Vast 2 × RTX 5090 (this run on GPU 0, get-down on GPU 1), 2.67 s/iteration, 49 min |
+| Control | `run/safe-fall-cola-cq4ds-b731` (same prior and recipe, 60-D state-estimated input) |
+| Storage | HF `dollhouserobotics/dollhouse-g1-gpc` branch `run/safe-fall-noest-cq4ds-6516`, checkpoints 500 and 1000, latest 1000; render and report under `evaluation/` |
+
+| Evaluation | Reward | Settled lying | Torso height | Peak floor force |
+| --- | --- | --- | --- | --- |
+| Base (iteration 0) | −0.14 | 0 | 0.82 m | 1.14 kN |
+| 300 | 2.29 | 1.00 | 0.12 m | 1.33 kN |
+| 700 | 2.43 | 1.00 | 0.11 m | 1.26 kN |
+| 900 | 2.46 | 1.00 | 0.12 m | 1.28 kN |
+| 1000 (selected) | 2.43 | 1.00 | 0.12 m | 1.30 kN |
+| Control 1000 (60-D input) | 2.47 | 1.00 | 0.12 m | 1.35 kN |
+
+Without the heights and velocity the policy reaches the control's result
+(1.6% lower reward, 4% lower peak floor force). In the native-MuJoCo render
+of checkpoint 1000 from the bundle's ten named start/push conditions every
+rollout settles lying with the torso at 0.114–0.116 m, peak floor force
+0.97–1.66 kN. Every evaluation preserved the training state. The trained
+export graph is bitwise invariant to base position, height and linear
+velocity in `robot_state` and responds to the gyro
+(`evaluation/state_estimation_invariance.log`). Not verified: resume from the
+uploaded checkpoint, hardware behavior.

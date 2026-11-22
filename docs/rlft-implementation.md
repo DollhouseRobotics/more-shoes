@@ -727,3 +727,30 @@ Not verified:
   landing) and on non-flat ground.
 - Floor starts in the Miniverse demo controller (it starts standing).
 - Resuming from the uploaded checkpoints.
+
+## No state estimation (2026-11-22)
+
+Decision and contract: spec, "No state estimation in CoLA inputs". Audit of
+every CoLA policy input at gpc-mjlab `b7628b3`:
+
+- Frozen prior and tracker: the Stage 1 actor frame (joint positions and
+  velocities, gyro, gravity, previous action). No state estimation.
+- Joystick: the command (velocity, facing, gaze) and the past-command input.
+  No state estimation.
+- Crouch: a constant task input. No state estimation.
+- Safe-Fall and get-down: the task frame held torso, pelvis and head heights
+  and pelvis linear velocity. Changed in `8d29b26`; see
+  `safe-fall-implementation.md` and `get-down-implementation.md`, "Run without
+  state-estimated inputs".
+
+Validation (scratch probe, not committed): build each export graph, feed a
+random `robot_state`, then shift base position by (3.1, −2.4, −0.6) m and
+base linear velocity by (1.3, −0.9, 0.7) m/s, and compare all outputs
+bitwise; a 0.5 rad/s gyro shift is the control that must change them.
+
+| Graph | `b7628b3` invariant | `8d29b26` invariant | Gyro changes output |
+| --- | --- | --- | --- |
+| Joystick | yes | yes | yes |
+| Crouch | yes | yes | yes |
+| Safe-Fall / get-down (random adapters) | no | yes | yes |
+| Trained Safe-Fall 1000, get-down 700 | — | yes | yes |
