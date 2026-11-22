@@ -1565,3 +1565,22 @@ gradient penalty 10 and the policy replay buffer (run B).
 
 Engineering choices and runs are recorded in
 [get-down-implementation.md](get-down-implementation.md).
+
+## Head model for the 25-DoF GPC
+
+Request (owner, 2026-11-21): the 25-DoF run holds both neck joints at zero. A
+separate small model learns from the reference corpus what the head does
+given the body and drives the neck on the real robot next to the Stage 2
+prior. These are our settings; no paper defines this model.
+
+| Component | Selected contract |
+| --- | --- |
+| Inputs | Onboard only: 25 body joint positions minus the default pose, their velocities, pelvis gyro and projected gravity, 10 frames 0.1 s apart; optionally the step's 16 FSQ codes / 3. Never the head itself |
+| Interface | The body policy's interface has no neck joints; it receives the robot state with the neck at zero and at rest, as in training. The head model's targets go straight to the neck actuators |
+| Model and loss | MLP 2 x 256, L2 on pan/tilt angles, SM Table A.1 sensor noise on inputs |
+| Filter | Two cascaded one-pole 4 Hz low-passes, 3 rad/s rate limit and MJCF joint limits (the plan's single stage left tilt jerk above the reference head's) |
+| Data | Head-intact four-dataset corpus with a 10 % `sha256(group)` held-out split; half of each batch comes from native-MuJoCo rollouts of the 25-DoF Stage 1 tracker with the neck fixed, labelled with the reference head |
+| Selected (2026-11-21) | Body history with the rollout mix, without codes (`head-body-mix`). The code variants did not beat it in closed loop |
+
+Engineering choices, runs and evidence are recorded in
+[head-model-implementation.md](head-model-implementation.md).

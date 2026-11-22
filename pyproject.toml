@@ -37,6 +37,8 @@ gpc-train-crouch = "gpc_mjlab.scripts.train_crouch:main"
 gpc-collect-safe-fall-starts = "gpc_mjlab.scripts.collect_safe_fall_starts:main"
 gpc-train-safe-fall = "gpc_mjlab.scripts.train_safe_fall:main"
 gpc-train-get-down = "gpc_mjlab.scripts.train_get_down:main"
+gpc-train-head = "gpc_mjlab.scripts.train_head:main"
+gpc-evaluate-head = "gpc_mjlab.scripts.evaluate_head:main"
 
 [project.entry-points."mjlab.tasks"]
 gpc_mjlab = "gpc_mjlab.tasks"
