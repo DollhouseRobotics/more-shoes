@@ -674,3 +674,56 @@ Not verified:
 
 - Training past 1500 iterations.
 - The recipe on the committed 23000 prior.
+
+## Floor starts and upright reward (2026-11-21)
+
+Owner request: make the joystick CoLA get up from the floor reliably, also
+with the stick idle. Options and contract: spec "Floor starts and upright
+reward (proposed)". Code: commit `bda539c` (options off by default).
+
+| Item | Value |
+| --- | --- |
+| Prior | `stage2-full-4ds-20261120` checkpoint 26000 (`run/cq-4ds-prior-cbcb`, sha256 `7cd923c0…bbc4bb`) |
+| Motion archive | `gpc-prepare-motions --datasets bones-15h-basic bones-advanced bones-floor g1-getups`; floor pool 200,000 frames, pelvis height p10/p50/p90 0.12/0.20/0.43 m |
+| Host | Vast 61870815, 1 × RTX 5090, $0.72/h; 1.57 s/iteration (unchanged by the options) |
+| Command | `gpc-train-rlft --prior …policy_0026000.pt --motions /root/data/motions --run-dir runs/joystick-upright-cq4ds-26000 --iterations 2000 --set floor_start_fraction=0.25 upright_weight=1.0`, seed 1729 |
+| Control | `joystick-cola-cq4ds-4c49` checkpoint 1200 (same prior, seed and recipe, options off), evaluated on the same seeded floor starts with a scratch script |
+| Storage | HF `dollhouserobotics/dollhouse-g1-gpc` branch `run/joystick-upright-cq4ds-07d7`, checkpoints 500/1000/1500, latest 1500 (payload `b6c27e2d…`), renders under `evaluation/`; its export replaced `cola-joystick/export/` on `main` (commit `6a822d96…`, 2026-11-22) |
+| Robot | Deployed to g1-2 as release `dollhouse-runtime-7db370c783-cola26k-up1500-jetson-r36.4` (TensorRT fp32 matched ONNX on 200/200 token rows, 8.67 ms p50); not yet tested on hardware at the time of writing |
+
+Stopped with SIGINT at iteration 1500 after the plateau rule held (1200–1400:
+reward within 0.6%, success within 0.03, get-up rate within 0.01).
+
+| Evaluation (128 envs, seed 99173) | Frozen prior | Control, 1200 | Upright, 700 | Upright, 1500 |
+| --- | --- | --- | --- | --- |
+| Get-up rate, fallen start, held stop, 8 s | 0.09 | 0.25 | 0.99 | 1.00 |
+| Time to first upright | 2.6 s | 2.4 s | 1.3 s | 1.08 s |
+| Standing success rate | 0.07 | 0.65 | 0.60 | 0.69 |
+| Velocity error | 0.78 m/s | 0.33 m/s | 0.39 m/s | 0.33 m/s |
+| Survival | 0.99 | 1.0 | 1.0 | 1.0 |
+
+The task reward is not comparable between the runs (the upright term adds
+about 1 per step). Every evaluation preserved the training state; export 1500
+matched native inference on 32 of 32 parity samples.
+
+Native MuJoCo, the bundle's own controller with the stick idle, five named
+floor poses from the pool (scratch `render_floor.py`): the control stays down
+from all five; checkpoint 1500 is upright after 1.18 s (on back), 1.5 s (face
+down), 1.28 s (on side), 1.04 s (sitting) and 0.76 s (kneeling) and stays
+standing (pelvis 0.78 m). The on-back get-up sits up, tucks the feet and rises
+from a deep squat; face down it pushes up on the hands. The standing closed
+loop (`gpc-render-rlft`) walks 0.99 m/s at a 1.0 m/s command and 0.52 m/s at a
+0.6 m/s sideways command with no fall, 2 of 2250 steps with a token mismatch.
+
+Actuator saturation over the last 100 iterations: 0.06% of actuator steps
+(control 0.04%); 0.03% in both standing evaluations.
+
+Not verified:
+
+- Saturation, joint torques and impact forces during the get-ups themselves
+  (the training figure averages over all environments); hardware safety of
+  the fast get-ups.
+- Get-up from states outside the motion archive (for example a Safe-Fall
+  landing) and on non-flat ground.
+- Floor starts in the Miniverse demo controller (it starts standing).
+- Resuming from the uploaded checkpoints.

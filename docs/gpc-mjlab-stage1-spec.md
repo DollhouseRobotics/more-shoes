@@ -1415,6 +1415,24 @@ head turns in standing reference motion and the tracking reward's weak head
 signal: there is no joint-position term, and the head is one of 15 bodies in
 the orientation mean. This is a hypothesis; no tracker run has tested it.
 
+### Floor starts and upright reward (proposed)
+
+Owner request (2026-11-21): train the joystick CoLA more explicitly to be
+upright when idle, so it gets up from the floor, including with no movement
+command. Implemented as off-by-default `ColaCfg` options (our adaptation, not
+G1 gpc); not yet the default:
+
+| Component | Selected contract |
+| --- | --- |
+| Floor starts | `floor_start_fraction` of resets (0.25 in the validation run) start from motion-archive frames the task counts as fallen (pelvis below 0.45 m or uprightness below 0.6), 200,000 frames drawn with a fixed seed from the prepared archive (`gpc-train-rlft --motions`), turned to a uniform heading, lifted 0–2 cm, ±0.05 rad joint offsets, archive velocities |
+| Floor commands | `floor_idle_probability` 0.75 of floor starts begin with a stop held for a sampled idle duration; the rest keep the sampled command |
+| Floor grace | Fallen termination after `floor_grace_steps` 400 (8 s) until the episode is first upright, then the usual 150 |
+| Upright reward | With `upright_weight` > 0, the facing, direction, speed, gaze and stillness terms are multiplied by u = clamp(pelvis height / 0.65 m, 0, 1) × clamp(pelvis uprightness, 0, 1), and `upright_weight` × u is added (1.0 in the validation run). u is 1.0 standing |
+| Evaluation | With floor starts, each evaluation adds 128 seeded fallen starts under a held stop: get-up rate (pelvis above 0.6 m and uprightness above 0.85, alive, at 8 s), time to first upright. The standard evaluation keeps standing starts |
+
+Results are in [rlft-implementation.md](rlft-implementation.md), "Floor
+starts and upright reward".
+
 ## Crouch CoLA on the Stage 2 prior
 
 Decision (owner, 2026-11-09): train a new CoLA adapter on the latest frozen
