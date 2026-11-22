@@ -29,6 +29,12 @@ def policy_from_state(state: dict) -> ColaPolicy:
   """Adapted policy of a Safe-Fall-family state (Safe-Fall or a variant
   with more configuration fields)."""
   cfg = state["cfg"]
+  if state.get("task_dim", 60) != M.TASK_DIM:
+    raise ValueError(
+      f"checkpoint task input is {state.get('task_dim', 60)}-D (state-estimated heights and "
+      f"velocity, before 2026-11-22); this code uses the {M.TASK_DIM}-D proprioceptive frame. "
+      "Load it with gpc-mjlab b7628b3 or earlier."
+    )
   d = state["prior_info"]["d_model"]
   s2 = Stage2Cfg(d_model=d)
   j = O.PolicyJoints.from_teacher(state["prior_info"]["teacher"])

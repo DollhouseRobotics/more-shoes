@@ -1516,7 +1516,7 @@ Vast RTX 4090 or 5090, whichever is cheaper with decent network.
 | Component | Selected contract | Source |
 | --- | --- | --- |
 | Policy | Frozen Stage 2 prior and decoder; CoLA adapters (joystick RLFT rank, alpha and initialization) FiLM-conditioned on the task input | RG §3.1, A.4; joystick RLFT |
-| Adapter task input | Five newest frames of torso orientation, torso/pelvis/head heights, pelvis linear velocity and torso angular velocity; the prior keeps its proprioceptive input | RG A.4 |
+| Adapter task input | Five newest frames of torso orientation (gravity in the torso frame) and torso angular velocity, from the pelvis IMU and joint encoders through forward kinematics; the prior keeps its proprioceptive input. Superseded paper setting: RG A.4 also gives torso/pelvis/head heights and pelvis linear velocity, removed by the owner on 2026-11-22 (below) | RG A.4, reduced |
 | Starts | Random archive time with root pose, velocity and joint perturbations; 50% replaced by joystick-rollout states (standing, moving, disturbed); archive supplies starts only | RG A.4 |
 | Corpus | The prior's corpus: bones-15h-basic, bones-floor, g1-getups, g1-crawl at the filtered revisions | RG A.4 ("full motion dataset"), Decision |
 | Reward | Table 4 terms, weights and thresholds; impact weights ramp up from 0.0002, 0.0004, 0.0004 | RG Table 4 |
@@ -1536,6 +1536,20 @@ at most 2000 iterations (262 M transitions) with a plateau stop.
 Checkpoint in Git (owner, 2026-11-15): run B's final checkpoint 2000 is
 committed with Git LFS at `models/safe-fall/safe_fall_policy_0002000.pt`.
 Other run outputs stay out of Git.
+
+### No state estimation in CoLA inputs
+
+Decision (owner, 2026-11-22): no CoLA policy input may depend on state
+estimation (base position, height or linear velocity, odometry). The
+joystick, crouch and Stage 1 proprioceptive frames already satisfy this. The
+Safe-Fall and get-down task frame drops the torso, pelvis and head heights
+and the pelvis linear velocity (12 to 6 scalars per frame, 60 to 30 over
+five frames); the critic receives them as privileged training-only features
+instead. Earlier Safe-Fall and get-down checkpoints are not compatible and
+are refused when loaded. Validation: every CoLA export graph returns
+bitwise-identical outputs when base position, height and linear velocity in
+its `robot_state` input change (`rlft-implementation.md`, "No state
+estimation").
 
 ## Get-down CoLA RLFT with AMP on the Stage 2 prior
 

@@ -121,8 +121,6 @@ class Policy:
     self.last_uniform = uniform
     self.last_tokens = np.asarray(outputs["tokens"], dtype=np.float32).reshape(1, NUM_TOKENS)
     metrics |= {
-      "torso_height_m": float(task[0, -TASK_FRAME_DIM + 3]),
-      "head_height_m": float(task[0, -TASK_FRAME_DIM + 5]),
       "action_rms": float(np.sqrt(np.mean(action * action))),
     }
     return StepResult(actuation=target, metrics=metrics)

@@ -35,7 +35,7 @@ from gpc_mjlab.tasks.tracking.mdp.kinematics import Kinematics  # noqa: E402
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary  # noqa: E402
 from gpc_mjlab.tasks.tracking.rl.real_env import capture_set_const  # noqa: E402
 
-PRIVILEGED_DIM = 3  # episode clock, torso forward-z, torso up-z
+PRIVILEGED_DIM = 9  # episode clock, torso forward-z, torso up-z, estimated features (6)
 
 
 def build_kinematics(device: str) -> Kinematics:
@@ -147,10 +147,14 @@ class SafeFallEnv:
     """Actor inputs (noisy frame, decoder history, task input) and the
     critic's clean frame and privileged features at the current state."""
     s = self.state()
-    body = self.batch_kin(s, velocities=False)
+    body = self.batch_kin(s)
     up = 1 - 2 * s[:, 4:6].square().sum(-1)  # pelvis uprightness
-    privileged = torch.stack(
-      (self.ep_len / self.cfg.episode_steps, M.torso_forward_z(body), up), -1
+    privileged = torch.cat(
+      (
+        torch.stack((self.ep_len / self.cfg.episode_steps, M.torso_forward_z(body), up), -1),
+        M.estimated_features(body, s),
+      ),
+      -1,
     )
     return dict(
       obs=self.history[:, -1],

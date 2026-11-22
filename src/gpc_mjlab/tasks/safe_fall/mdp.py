@@ -42,7 +42,7 @@ WRIST_CONTACT_BODIES = (
   "right_wrist_roll_link",
   "right_wrist_hand_link",
 )
-TASK_FRAME_DIM = 12
+TASK_FRAME_DIM = 6
 TASK_FRAMES = 5
 TASK_DIM = TASK_FRAME_DIM * TASK_FRAMES
 # Joystick-rollout start labels.
@@ -50,18 +50,26 @@ LABELS = ("standing", "moving", "disturbed")
 
 
 def task_frame(body: K.BodyStates, state: torch.Tensor) -> torch.Tensor:
-  """One task-input frame (12): torso orientation as gravity in the torso
-  frame (3); torso, pelvis and head heights (3); pelvis linear velocity in the
-  pelvis heading frame (3); torso angular velocity in the torso frame (3)."""
+  """One task-input frame (6): torso orientation as gravity in the torso
+  frame (3) and torso angular velocity in the torso frame (3). Both follow
+  from the pelvis IMU (orientation, gyro) and joint encoders through forward
+  kinematics: no base position, height or linear velocity, so no state
+  estimation (owner, 2026-11-22)."""
   q = body.quat[..., TORSO, :]
   zero = torch.zeros_like(state[..., 0])
   down = torch.stack((zero, zero, zero - 1), -1)  # no in-place writes: they export as ScatterND
+  return torch.cat(
+    (K.quat_rotate_inv(q, down), K.quat_rotate_inv(q, body.ang_vel[..., TORSO, :])), -1
+  )
+
+
+def estimated_features(body: K.BodyStates, state: torch.Tensor) -> torch.Tensor:
+  """Critic-only features a robot needs state estimation for (6): torso,
+  pelvis and head heights and pelvis linear velocity in the heading frame."""
   heading = K.yaw_matrix_from(K.quat_to_matrix(state[..., 3:7]))
   v = (heading.transpose(-1, -2) @ state[..., 7:10, None])[..., 0]
   heights = torch.stack([body.pos[..., k, 2] for k in (TORSO, PELVIS, HEAD)], -1)
-  return torch.cat(
-    (K.quat_rotate_inv(q, down), heights, v, K.quat_rotate_inv(q, body.ang_vel[..., TORSO, :])), -1
-  )
+  return torch.cat((heights, v), -1)
 
 
 def torso_forward_z(body: K.BodyStates) -> torch.Tensor:
