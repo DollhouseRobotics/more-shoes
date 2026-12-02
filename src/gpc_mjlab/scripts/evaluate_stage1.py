@@ -36,10 +36,12 @@ from pathlib import Path
 
 import torch
 
-from gpc_mjlab.rl.networks import Tracker, tracker_weights
+from gpc_mjlab.rl.adapter import build_tracker_from_state
+from gpc_mjlab.rl.networks import tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.rl import standing as S
 from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer, build_kinematics
+from gpc_mjlab.tasks.tracking.rl.stage1_adapter import Stage1AdapterTrainer
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stage1_run import env_device
 
@@ -77,8 +79,15 @@ def main() -> None:
   p.add_argument("--workers", type=int, default=2)
   args = p.parse_args()
   stored = json.loads((args.run_dir / "config.json").read_text())
-  stored["actor_betas"] = tuple(stored["actor_betas"])
-  stored["example_clips"] = tuple(stored["example_clips"])
+  for key in (
+    "actor_betas",
+    "example_clips",
+    "reference_offsets",
+    "fixed_joints",
+    "id_model_widths",
+  ):
+    if key in stored:
+      stored[key] = tuple(stored[key])
   cfg = Stage1Cfg(**stored)
   if args.standing:
     standing(args, cfg)
@@ -86,7 +95,8 @@ def main() -> None:
   if args.shoes:
     shoes(args, cfg)
     return
-  t = Stage1Trainer(cfg, args.motions, args.device)
+  trainer_cls = Stage1AdapterTrainer if cfg.adapter_type else Stage1Trainer
+  t = trainer_cls(cfg, args.motions, args.device)
   t.load_resumable(
     torch.load(args.run_dir / "resume.pt", map_location=args.device, weights_only=False)
   )
@@ -126,9 +136,7 @@ def main() -> None:
 def standing(args, cfg: Stage1Cfg) -> None:
   path = args.checkpoint or args.run_dir / "resume.pt"
   state = torch.load(path, map_location="cpu", weights_only=False)
-  j = O.PolicyJoints.from_stage1(cfg)
-  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
-  tracker.load_state_dict(tracker_weights(state))
+  tracker = build_tracker_from_state(state, device="cpu")
   _, kin_torso = build_kinematics("cpu")
   poses_path = args.run_dir / "standing_poses.json"
   poses = json.loads(poses_path.read_text()) if poses_path.exists() else S.quiet_poses(args.motions)
@@ -180,6 +188,7 @@ def shoes(args, cfg: Stage1Cfg) -> None:
     args.workers,
     reference_offsets=cfg.reference_offsets,
     controlled_joints=O.PolicyJoints.from_stage1(cfg).names,
+    cfg_dict=state["cfg"],
   )
   report = dict(
     iteration=state.get("iteration"),

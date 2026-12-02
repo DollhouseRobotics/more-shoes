@@ -25,6 +25,7 @@ import torch
 from torch import nn
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+from gpc_mjlab.rl.adapter import tracker_history_len
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.tracking.mdp import jitter as J
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
@@ -37,12 +38,12 @@ PAST_DIM = (O.HISTORY - 1) * O.OBS_DIM
 FREE_JOINT = "floating_base_joint"
 
 
-def interface(joints: O.PolicyJoints) -> tuple[tuple, tuple]:
+def interface(joints: O.PolicyJoints, history_len: int = O.HISTORY) -> tuple[tuple, tuple]:
   """ONNX inputs and outputs. The robot state, reference and position targets
   stay 27-joint; ``prev_action``, ``action`` and the history have the policy width."""
   inputs = (
     ("robot_state", "float32", [1, 67]),
-    ("past_obs", "float32", [1, (O.HISTORY - 1) * joints.obs_dim]),
+    ("past_obs", "float32", [1, (history_len - 1) * joints.obs_dim]),
     ("prev_action", "float32", [1, joints.num]),
     ("reset", "float32", [1, 1]),
     ("motion", "int64", [1]),
@@ -51,7 +52,7 @@ def interface(joints: O.PolicyJoints) -> tuple[tuple, tuple]:
   outputs = (
     ("position_targets", 27),
     ("action", joints.num),
-    ("history", joints.history_dim),
+    ("history", history_len * joints.obs_dim),
     ("fsq_codes", 16),
     ("reference", 67),
   )
@@ -92,6 +93,7 @@ class InferenceGraph(nn.Module):
     self.reference_offsets = O.validate_reference_offsets(reference_offsets)
     self.tracker = copy.deepcopy(tracker).cpu().eval()
     self.joints = O.tracker_joints(tracker)
+    self.history_len = tracker_history_len(tracker)
     self.kin_torso = copy.deepcopy(kin_torso).cpu()
     bank, lengths = reference_bank(lib, self.reference_offsets)
     self.register_buffer("bank", bank)
@@ -109,7 +111,7 @@ class InferenceGraph(nn.Module):
     obs = O.actor_observation(
       robot_state, prev_action * keep, torch.zeros_like(j.expand(prev_action)), self.default_q, j
     )
-    past = keep * past_obs + reset * obs.repeat(1, O.HISTORY - 1)
+    past = keep * past_obs + reset * obs.repeat(1, self.history_len - 1)
     history = torch.cat((past, obs), -1)
     f = torch.minimum(frame, self.lengths[motion] - 1)
     rows = self.bank[motion[0]][f[0] + self.offsets]  # (11, 67)
@@ -129,10 +131,10 @@ def export_onnx(
   graph: InferenceGraph, path: Path, bundle_id: str, provenance: dict, actuator_names: list[str]
 ) -> str:
   graph = graph.cpu().eval()
-  inputs, outputs = interface(graph.joints)
+  inputs, outputs = interface(graph.joints, graph.history_len)
   example = (
     torch.zeros(1, 67),
-    torch.zeros(1, (O.HISTORY - 1) * graph.joints.obs_dim),
+    torch.zeros(1, (graph.history_len - 1) * graph.joints.obs_dim),
     torch.zeros(1, graph.joints.num),
     torch.ones(1, 1),
     torch.zeros(1, dtype=torch.int64),
@@ -414,7 +416,7 @@ def build_bundle(
     LENGTHS=[int(n) for n in lib.lengths.cpu()],
     OBS_DIM=graph.joints.obs_dim,
     ACTION_DIM=graph.joints.num,
-    HISTORY=O.HISTORY,
+    HISTORY=graph.history_len,
     HIGHPASS=J.highpass_coefficients(POLICY_HZ),
   )
   template = (Path(__file__).parent / "miniverse_policy.py").read_text()
@@ -491,7 +493,7 @@ def parity(graph: InferenceGraph, onnx_path: Path, samples: list[tuple]) -> dict
   """Max absolute native/ONNX Runtime differences per output over ``samples``."""
   sess = ort_session(onnx_path)
   graph = graph.cpu().eval()
-  inputs, outputs = interface(graph.joints)
+  inputs, outputs = interface(graph.joints, graph.history_len)
   worst = {n: 0.0 for n, _ in outputs}
   code_mismatch = 0
   for sample in samples:
@@ -616,9 +618,8 @@ def closed_loop_check(
       # training-code path on the same state and clean history
       s = policy_state = torch.from_numpy(policy.robot_state(_Step(data, view, {}, i).sim_data))
       obs = O.actor_observation(s, prev_action, torch.zeros(1, 27), default_q, j)
-      hist = (
-        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
-      )
+      hlen = tracker_history_len(tracker)
+      hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
       f = torch.tensor([min(i, length - 1)], device=lib.device)
       offs = torch.tensor(reference_offsets, device=lib.device)
       ref_now = lib.state(clip_t, f).float().cpu()

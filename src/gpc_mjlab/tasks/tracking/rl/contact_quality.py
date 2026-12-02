@@ -50,6 +50,7 @@ import numpy as np
 import torch
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+from gpc_mjlab.rl.adapter import tracker_history_len
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 from gpc_mjlab.tasks.tracking.mdp import observations as O
@@ -299,6 +300,7 @@ def rollout(
   kin_torso: K.Kinematics,
   action_clip: float,
   reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
+  ankle_raise_m: float = 0.0,
 ) -> list[dict]:
   """Track each (clip, start, steps) window from its reference state with
   clean observations, as ``shoe_eval.track_windows`` does for a bare robot,
@@ -311,6 +313,7 @@ def rollout(
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
   j = O.tracker_joints(tracker)
+  hlen = tracker_history_len(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   index = {c["name"]: i for i, c in enumerate(lib.clips)}
   n = len(windows)
@@ -318,7 +321,8 @@ def rollout(
   start = torch.tensor([w[1] for w in windows])
   steps = [w[2] for w in windows]
   datas = [mujoco.MjData(model) for _ in range(n)]
-  ref0 = lib.state(clip, start).float()
+  ref0 = lib.state(clip, start).float().clone()
+  ref0[..., 2] += ankle_raise_m
   for d, r in zip(datas, ref0, strict=True):
     d.qpos[0:7], d.qvel[0:6] = r[0:7].numpy(), r[7:13].numpy()
     d.qpos[jq], d.qvel[jv] = r[13:40].numpy(), r[40:67].numpy()
@@ -336,7 +340,7 @@ def rollout(
   for i in range(T):
     s = robot[-1]
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
-    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+    hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     f = start + i
     ref_now = lib.state(clip, f).float()
     fut = lib.state(clip[:, None], f[:, None] + offs).float()
@@ -352,7 +356,9 @@ def rollout(
     s1 = state()
     robot.append(s1)
     live = torch.tensor([i < st for st in steps])
-    fail = R.physical_failure(s1, lib.state(clip, f + 1).float())[0] & live & (failed_at < 0)
+    ref1 = lib.state(clip, f + 1).float().clone()
+    ref1[..., 2] += ankle_raise_m
+    fail = R.physical_failure(s1, ref1)[0] & live & (failed_at < 0)
     failed_at = torch.where(fail, torch.full_like(failed_at, i + 1), failed_at)
     prev = a
   states = torch.stack(robot, 1).numpy()
@@ -360,6 +366,9 @@ def rollout(
   for w, (name, s0, st) in enumerate(windows):
     frames = torch.arange(s0, s0 + st + 1)
     ref = lib.state(torch.full_like(frames, index[name]), frames).float().numpy()
+    if ankle_raise_m:
+      ref = ref.copy()
+      ref[:, 2] += ankle_raise_m
     out.append(
       dict(
         clip=name,

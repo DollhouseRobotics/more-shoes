@@ -146,6 +146,13 @@ class RealEnv:
     compile_rewards: bool = False,
     shoe_context: bool = False,
     shoe_probability: float = 0.0,
+    shoe_solref: bool = False,
+    actuator_friction: bool = False,
+    action_delay_max: int = 0,
+    push_interval_s: float = 0.0,
+    push_vel_max: float = 0.0,
+    lift_encoder_ref: bool = False,
+    history_len: int = O.HISTORY,
     reference_offsets: Sequence[int] = FUTURE_OFFSETS,
     reward_scale: float = 1.0,
     reward_anchor: int = R.ANCHOR,
@@ -174,7 +181,10 @@ class RealEnv:
       play=nominal_physics,
       reset_perturbation=reset_perturbation,
       shoe_probability=shoe_probability,
+      shoe_solref=shoe_solref,
+      actuator_friction=actuator_friction,
     )
+    self.nominal_physics = nominal_physics
     self.reward_scale, self.reward_anchor = reward_scale, reward_anchor
     self.env = ManagerBasedRlEnv(cfg, device=device)
     self.njmax = cfg.sim.njmax
@@ -188,6 +198,13 @@ class RealEnv:
     assert isinstance(phys, PhysicsRandomization)
     self.phys = phys
     self.shoe_context = shoe_context
+    self.shoe_solref = shoe_solref
+    self.actuator_friction = actuator_friction
+    self.action_delay_max = int(action_delay_max)
+    self.push_interval_s = float(push_interval_s)
+    self.push_vel_max = float(push_vel_max)
+    self.lift_encoder_ref = bool(lift_encoder_ref)
+    self.history_len = int(history_len)
     self.cmd.start_lift = phys.lift
     self.lib, self.sampler = library, sampler
     self.kin, self.kin_torso = kin, kin_torso
@@ -203,8 +220,10 @@ class RealEnv:
     ctrl = self.robot.indexing.ctrl_ids
     self.ctrl = ctrl
     n = num_envs
-    self.history = torch.zeros(n, O.HISTORY, self.joints.obs_dim, device=device)
+    self.history = torch.zeros(n, self.history_len, self.joints.obs_dim, device=device)
     self.prev_action = torch.zeros(n, self.joints.num, device=device)
+    self.action_delay = torch.zeros(n, dtype=torch.long, device=device)
+    self.action_queue = torch.zeros(n, self.action_delay_max + 1, self.joints.num, device=device)
     self.ep_len = torch.zeros(n, dtype=torch.long, device=device)
     self.ep_return = torch.zeros(n, device=device)
     self.ep_disc_return = torch.zeros(n, device=device)
@@ -229,9 +248,16 @@ class RealEnv:
 
   @property
   def context(self) -> torch.Tensor:
+    parts = [self.phys.context]
     if self.shoe_context:
-      return torch.cat((self.phys.context, self.phys.shoe), -1)
-    return self.phys.context
+      parts.append(self.phys.shoe)
+      if self.shoe_solref:
+        parts.append(self.phys.shoe_solref_delta)
+    if self.actuator_friction:
+      parts.append(self.phys.act_fric_damp)
+    if self.action_delay_max > 0:
+      parts.append(self.action_delay.float()[:, None])
+    return parts[0] if len(parts) == 1 else torch.cat(parts, -1)
 
   def observe(self, state: torch.Tensor, prev_action: torch.Tensor, ids=None) -> torch.Tensor:
     ctx = self.context if ids is None else self.context[ids]
@@ -247,10 +273,18 @@ class RealEnv:
       return
     self.cmd.assignment = assignment
     self.env.reset(env_ids=env_ids)
+    if self.action_delay_max > 0:
+      if self.nominal_physics:
+        self.action_delay[env_ids] = 0
+      else:
+        self.action_delay[env_ids] = torch.randint(
+          0, self.action_delay_max + 1, (len(env_ids),), device=self.device
+        )
+      self.action_queue[env_ids] = 0.0
     s = self.state()[env_ids]
     zero = torch.zeros(len(env_ids), self.joints.num, device=self.device)
     obs = self.observe(s, zero, env_ids)
-    self.history[env_ids] = obs[:, None].expand(-1, O.HISTORY, -1)
+    self.history[env_ids] = obs[:, None].expand(-1, self.history_len, -1)
     self.prev_action[env_ids] = 0.0
     self.ep_len[env_ids] = 0
     self.ep_return[env_ids] = 0.0
@@ -267,6 +301,10 @@ class RealEnv:
     ref_now, ref_future = reference_window(
       self.lib, self.cmd.clip, self.cmd.frame, self.reference_offsets
     )
+    if self.lift_encoder_ref and self.shoe_context:
+      lift = self.phys.lift[:, None]
+      ref_now = lift_reference(ref_now, lift)
+      ref_future = lift_reference(ref_future, lift)
     features = self._features(s, ref_now, ref_future)
     return s, features, self.history.reshape(self.num_envs, -1)
 
@@ -302,7 +340,22 @@ class RealEnv:
     """
     s = self.state()
     clip, frame = self.cmd.clip.clone(), self.cmd.frame.clone()
-    full = self.joints.expand(action)
+    if self.action_delay_max > 0:
+      self.action_queue = torch.cat((action[:, None], self.action_queue[:, :-1]), 1)
+      applied = self.action_queue[
+        torch.arange(self.num_envs, device=self.device), self.action_delay
+      ]
+    else:
+      applied = action
+    if self.push_interval_s > 0 and self.push_vel_max > 0 and not self.nominal_physics:
+      p_push = 1.0 / (self.push_interval_s * 50.0)
+      hit = (self.ep_len >= 10) & (torch.rand(self.num_envs, device=self.device) < p_push)
+      if hit.any():
+        ids = hit.nonzero(as_tuple=False).squeeze(-1)
+        kick = (2.0 * torch.rand(len(ids), 2, device=self.device) - 1.0) * self.push_vel_max
+        v_adr = self.robot.indexing.free_joint_v_adr
+        self.robot.data.data.qvel[ids[:, None], v_adr[:2][None]] += kick
+    full = self.joints.expand(applied)
     tree_action = torch.empty_like(full)
     tree_action[:, self.a2t] = full
     self.env.step(tree_action)

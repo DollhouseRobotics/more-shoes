@@ -14,6 +14,8 @@ def dollhouse_g1_tracking_env_cfg(
   play: bool = False,
   reset_perturbation: bool | None = None,
   shoe_probability: float = 0.0,
+  shoe_solref: bool = False,
+  actuator_friction: bool = False,
 ) -> ManagerBasedRlEnvCfg:
   """Training variant, or ``play``: nominal physics and no reset perturbation.
 
@@ -23,7 +25,12 @@ def dollhouse_g1_tracking_env_cfg(
   """
   perturb = (not play) if reset_perturbation is None else reset_perturbation
   cfg = make_tracking_env_cfg(
-    num_envs, nominal_physics=play, reset_perturbation=perturb, shoe_probability=shoe_probability
+    num_envs,
+    nominal_physics=play,
+    reset_perturbation=perturb,
+    shoe_probability=shoe_probability,
+    shoe_solref=shoe_solref,
+    actuator_friction=actuator_friction,
   )
   cfg.scene.entities = {"robot": G1.get_dollhouse_g1_robot_cfg()}
   action = cfg.actions["joint_pos"]

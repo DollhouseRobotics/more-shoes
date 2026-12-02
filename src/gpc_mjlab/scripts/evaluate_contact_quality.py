@@ -74,17 +74,22 @@ def _init(
   clip_v: float,
   reference_offsets: tuple[int, ...],
   controlled_joints: tuple[str, ...],
+  cfg_dict: dict | None = None,
+  ankle_raise_m: float = 0.0,
 ):
-  from gpc_mjlab.rl.networks import Tracker
-  from gpc_mjlab.tasks.tracking.mdp import observations as O
+  from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+  from gpc_mjlab.rl.adapter import build_tracker_from_state
   from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
   from gpc_mjlab.tasks.tracking.rl import contact_quality as CQ
   from gpc_mjlab.tasks.tracking.rl.stage1 import build_kinematics
 
   torch.set_num_threads(1)
-  j = O.PolicyJoints(controlled_joints)
-  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
-  tracker.load_state_dict(tracker_state)
+  cfg_stub = (
+    cfg_dict
+    if cfg_dict is not None
+    else {"fixed_joints": [n for n in G1.ACTION_JOINT_NAMES if n not in controlled_joints]}
+  )
+  tracker = build_tracker_from_state({"cfg": cfg_stub, "tracker": tracker_state}, device="cpu")
   kin, kin_torso = build_kinematics("cpu")
   model = floor_model(Path(xml))
   _W.update(
@@ -96,6 +101,7 @@ def _init(
     geometry=CQ.Geometry(model),
     action_clip=clip_v,
     reference_offsets=reference_offsets,
+    ankle_raise_m=ankle_raise_m,
   )
 
 
@@ -112,6 +118,7 @@ def _run(chunk: list, states_dir: str) -> list[dict]:
     w["kin_torso"],
     w["action_clip"],
     w["reference_offsets"],
+    ankle_raise_m=w["ankle_raise_m"],
   ):
     q = CQ.quality(w["kin"], w["geometry"], r["robot"], r["ref"])
     key = f"{r['clip']}:{r['start']}"
@@ -146,6 +153,15 @@ def evaluate(args) -> None:
   print(f"{len(windows)} windows, {len(todo)} to run", flush=True)
   state = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
   xml = embodiment(args.out)
+  ankle_raise_m = 0.0
+  if args.shoe and args.shoe != "bare":
+    from gpc_mjlab.asset_zoo.robots.dollhouse_g1.shoes import evaluation_shoes, held_out_shoes
+    from gpc_mjlab.tasks.tracking.rl.shoe_eval import shoe_xml
+
+    all_shoes = {s.name: s for s in evaluation_shoes() + held_out_shoes()}
+    shoe = all_shoes[args.shoe]
+    xml = shoe_xml(xml, shoe, args.out / "embodiment" / f"{shoe.name}.xml")
+    ankle_raise_m = shoe.ankle_raise_m
   names = sorted({w[0] for w in todo})
   chunks = [todo[i : i + CHUNK] for i in range(0, len(todo), CHUNK)]
   init = (
@@ -156,6 +172,8 @@ def evaluate(args) -> None:
     state["cfg"]["action_clip"],
     tuple(state["cfg"].get("reference_offsets", range(1, 11))),
     O.PolicyJoints.from_stage1(state["cfg"]).names,
+    state["cfg"],
+    ankle_raise_m,
   )
   with done_path.open("a") as f:
     if args.workers <= 1:
@@ -342,6 +360,7 @@ def main() -> None:
   p.add_argument("--checkpoint", type=Path, required=True)
   p.add_argument("--out", type=Path, required=True)
   p.add_argument("--clips", nargs="*", default=[], help="regexes on clip names")
+  p.add_argument("--shoe", default="bare", help="shoe name from shoes.py (default bare)")
   p.add_argument("--seconds", type=float, default=10.0)
   p.add_argument("--limit", type=int, default=0)
   p.add_argument("--workers", type=int, default=1)

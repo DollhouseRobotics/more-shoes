@@ -124,6 +124,7 @@ class WorldModel(nn.Module):
     context_dim: int,
     increment_dim: int,
     state_error_dim: int,
+    widths: tuple[int, ...] = (2048, 2048, 2048),
   ):
     super().__init__()
     self.local_norm = Normalizer(local_dim)
@@ -131,7 +132,7 @@ class WorldModel(nn.Module):
     self.error_norm = Normalizer(state_error_dim)
     self.dynamics = mlp(
       local_dim + action_dim + context_dim,
-      (2048, 2048, 2048),
+      widths,
       increment_dim,
       nn.SiLU,
       layer_norm=True,

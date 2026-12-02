@@ -59,6 +59,32 @@ class Stage1Cfg:
   # --- Shoe adaptation (our adaptation; docs/gpc-mjlab-stage1-spec.md) ---
   shoe_probability: float = 0.0  # training resets wearing random shoes (events.py)
   shoe_context: bool = False  # append shoe parameters to world-model and critic context
+  shoe_solref: bool = False  # randomize foot contact time constant [0.02, 0.08] s on shod resets
+  actuator_friction: bool = False  # randomize joint dof_frictionloss and dof_damping [0.5, 2.0]x
+  action_delay_max: int = 0  # per-episode uniform action latency in [0, action_delay_max] ticks
+  push_interval_s: float = 0.0  # mean seconds between random XY pelvis velocity kicks (0 = off)
+  push_vel_max: float = 0.0  # max XY pelvis push velocity m/s
+  nominal_physics: bool = False  # Stage 1a clean-sim training without dynamics randomization
+  sensor_noise: bool = True  # disable for noiseless clean-sim ablation
+  reset_perturbation: bool = True
+  lift_encoder_ref: bool = False  # lift encoder reference Z by shoe ankle_raise_m (ablation Z1/Z2)
+  # --- Stage 1b World Adapter (Any2Track + SHOES over frozen Stage 1a Tracker) ---
+  adapter_type: str = ""  # "", anyadapter, shoes_film, shoes_film_obs, lora, action_residual
+  base_checkpoint: str = ""  # Stage 1a policy_*.pt or resume.pt to freeze as base
+  adapter_history: int = 80  # proprioceptive history length H for HistoryEncoder
+  adapter_latent_dim: int = 128  # dynamics latent e_t dimension
+  adapter_rank: int = 64  # low-rank bottleneck for lora adapter
+  adapter_alpha: float = 0.5  # bounded FiLM modulation amplitude for shoes_film
+  adapter_lr: float = 1e-4  # learning rate for adapter + history encoder / W_id
+  wm_mode: str = "dual"  # dual (W_priv BPTT + W_id), unified (W_id for both), bptt_only, rma
+  detach_adapter_latent: bool = True  # stop BPTT gradients into HistoryEncoder (Any2Track default)
+  id_model_window: int = 16  # autoregressive rollout steps N for W_id
+  id_model_batches: int = 10
+  id_model_batch_size: int = 2048
+  id_model_widths: tuple[int, ...] = (512, 512, 256, 256, 128)
+  # --- Durable Hugging Face resume uploads (saving-training-artifacts) ---
+  hf_repo: str = ""  # private model repo, e.g. dollhouserobotics/dollhouse-g1-25dof-world-adapter
+  hf_branch: str = ""  # run/<run-id> branch (auto-derived from run_dir name if empty)
   # Fine-tune start: a resumable state without replay. Context-input weights it
   # lacks start at zero, normalizers are kept and replay refills by collection.
   init_from: str = ""

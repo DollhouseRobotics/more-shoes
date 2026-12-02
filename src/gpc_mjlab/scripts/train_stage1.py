@@ -32,7 +32,13 @@ def main() -> None:
   config_path = args.run_dir / "config.json"
   if config_path.exists():  # resume: the stored configuration is authoritative
     stored = json.loads(config_path.read_text())
-    for key in ("actor_betas", "example_clips", "reference_offsets", "fixed_joints"):
+    for key in (
+      "actor_betas",
+      "example_clips",
+      "reference_offsets",
+      "fixed_joints",
+      "id_model_widths",
+    ):
       if key in stored:
         stored[key] = tuple(stored[key])
       if key in overrides:

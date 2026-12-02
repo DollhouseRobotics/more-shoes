@@ -28,12 +28,15 @@ from pathlib import Path
 import torch
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-from gpc_mjlab.rl.networks import Tracker, tracker_weights
+from gpc_mjlab.rl.adapter import build_tracker_from_state, tracker_history_len
+from gpc_mjlab.rl.networks import tracker_weights
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
 from gpc_mjlab.tasks.tracking.rl import standing as S
+from gpc_mjlab.tasks.tracking.rl.hf_upload import HFCheckpointUploader
 from gpc_mjlab.tasks.tracking.rl.stage1 import Stage1Trainer, build_kinematics
+from gpc_mjlab.tasks.tracking.rl.stage1_adapter import Stage1AdapterTrainer
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stage2_async import CTX, export_worker_init
 from gpc_mjlab.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry
@@ -143,6 +146,7 @@ def export_policy_checkpoint(
   native_sha256: str,
   reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
   controlled_joints: tuple[str, ...] = G1.ACTION_JOINT_NAMES,
+  cfg_dict: dict | None = None,
 ) -> tuple[dict, dict]:
   """Export, parity-, closed-loop- and standing-check one saved tracker.
 
@@ -152,9 +156,14 @@ def export_policy_checkpoint(
   ``controlled_joints`` is the tracker's policy interface (``PolicyJoints``)."""
   run_dir_p = Path(run_dir)
   j = O.PolicyJoints(controlled_joints)
-  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
-  tracker.load_state_dict(tracker_state)
+  cfg_stub = (
+    cfg_dict
+    if cfg_dict is not None
+    else {"fixed_joints": [n for n in G1.ACTION_JOINT_NAMES if n not in controlled_joints]}
+  )
+  tracker = build_tracker_from_state({"cfg": cfg_stub, "tracker": tracker_state}, device="cpu")
   tracker.eval().requires_grad_(False)
+  hlen = tracker_history_len(tracker)
   kin, kin_torso = build_kinematics("cpu")
   for k in (kin, kin_torso):
     k.requires_grad_(False)
@@ -182,7 +191,7 @@ def export_policy_checkpoint(
     samples.append(
       (
         s,
-        torch.randn(1, (O.HISTORY - 1) * j.obs_dim, generator=gen),
+        torch.randn(1, (hlen - 1) * j.obs_dim, generator=gen),
         torch.randn(1, j.num, generator=gen),
         torch.tensor([[float(i % 4 == 0)]]),
         torch.tensor([m]),
@@ -240,12 +249,23 @@ class Stage1Run:
     self.cfg, self.motions, self.run_dir, self.device = cfg, Path(motions), Path(run_dir), device
     self.run_dir.mkdir(parents=True, exist_ok=True)
     self.job_id = name
-    self.trainer = Stage1Trainer(cfg, self.motions, device)
+    trainer_cls = Stage1AdapterTrainer if cfg.adapter_type else Stage1Trainer
+    self.trainer = trainer_cls(cfg, self.motions, device)
     self.examples_names = list(cfg.example_clips) or E.select_examples(self.motions)
     self.examples = MotionLibrary(self.motions, "cpu", clip_names=self.examples_names)
     self.standing_poses = self._standing_poses()
     self.binding_path = self.run_dir / ("offline.json" if self.offline else "miniverse.json")
     self.binding = self._bind_miniverse()
+    self.hf_uploader = (
+      HFCheckpointUploader(
+        cfg.hf_repo,
+        self.job_id,
+        cfg.hf_branch or f"run/{self.job_id}",
+        self.binding["provenance"],
+      )
+      if cfg.hf_repo
+      else None
+    )
     self.telemetry = Telemetry(
       self.run_dir, f"gpc-mjlab stage1 {self.job_id}", enabled=not self.offline
     )
@@ -334,6 +354,21 @@ class Stage1Run:
     tmp = path.with_suffix(".tmp")
     torch.save(self.trainer.resumable_state(), tmp)
     tmp.replace(path)
+    if self.hf_uploader is not None:
+      lean = self.run_dir / "resume_noreplay.pt"
+      ltmp = lean.with_suffix(".tmp")
+      torch.save(self.trainer.resumable_state(include_replay=False), ltmp)
+      ltmp.replace(lean)
+      it = self.trainer.iteration
+      files = {
+        "resume_noreplay.pt": lean,
+        "config.json": self.run_dir / "config.json",
+        "metrics.jsonl": self.run_dir / "metrics.jsonl",
+      }
+      pol = self.run_dir / "checkpoints" / f"policy_{it:07d}.pt"
+      if pol.exists():
+        files[pol.name] = pol
+      self.hf_uploader.upload_checkpoint(it, files)
 
   def policy_checkpoint(self) -> None:
     """Save the native tracker, then export, check and publish it; metrics
@@ -373,6 +408,7 @@ class Stage1Run:
       E.sha256(native),
       self.cfg.reference_offsets,
       self.trainer.joints.names,
+      self.cfg.to_dict(),
     )
     if self.exporter is None:
       self._finish_export(*export_policy_checkpoint(*args))
@@ -519,9 +555,9 @@ def parse_overrides(pairs: list[str]) -> dict:
       out[key] = tuple(v for v in value.split(",") if v)
     else:
       out[key] = json.loads(value)
-    if key == "reference_offsets":
+    if key in ("reference_offsets", "id_model_widths"):
       if not isinstance(out[key], list) or any(type(v) is not int for v in out[key]):
-        raise ValueError("reference_offsets must be a JSON integer array")
+        raise ValueError(f"{key} must be a JSON integer array")
       out[key] = tuple(out[key])
   return out
 

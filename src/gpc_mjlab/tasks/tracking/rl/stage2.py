@@ -30,7 +30,8 @@ import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 from gpc_mjlab.rl import prior as P
-from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker, tracker_weights
+from gpc_mjlab.rl.adapter import build_tracker_from_state, tracker_history_len
+from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp import rewards as R
 from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
@@ -66,8 +67,7 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
   """
   state = torch.load(path, map_location="cpu", weights_only=False)
   joints = O.PolicyJoints.from_stage1(state["cfg"])
-  tracker = Tracker(joints.encoder_dim, joints.history_dim, joints.num, joints=joints)
-  tracker.load_state_dict(tracker_weights(state))
+  tracker = build_tracker_from_state(state, device="cpu")
   tracker.eval().requires_grad_(False)
   info = {
     "path": str(path),
@@ -76,6 +76,8 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
     "iteration": int(state.get("iteration", -1)),
     "action_clip": float(state["cfg"]["action_clip"]),
     "reference_offsets": tuple(state["cfg"].get("reference_offsets", range(1, 11))),
+    "history_len": tracker_history_len(tracker),
+    "adapter_type": state["cfg"].get("adapter_type", ""),
     "tracker_digest": tensor_digest(tracker.state_dict().values()),
     **joints.record(),
   }
@@ -297,6 +299,7 @@ class Collector:
       steps,
       cuda_graphs=cfg.cuda_graphs,
       compile_rewards=cfg.compile_rewards,
+      history_len=self.teacher_info.get("history_len", O.HISTORY),
       reference_offsets=self.teacher_info["reference_offsets"],
       joints=self.joints,
     )
@@ -482,6 +485,7 @@ class Stage2Trainer:
       reset_perturbation=False,
       cuda_graphs=cfg.cuda_graphs,
       compile_rewards=cfg.compile_rewards,
+      history_len=self.teacher_info.get("history_len", O.HISTORY),
       reference_offsets=self.teacher_info["reference_offsets"],
       joints=self.joints,
     )

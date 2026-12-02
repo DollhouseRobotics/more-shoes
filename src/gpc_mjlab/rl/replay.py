@@ -113,9 +113,42 @@ class Replay:
     e = env[:, None].expand_as(steps)
     return {k: self._gather(k, steps, e) for k in (fields or self.data)}
 
-  def sample_starts(self, batch: int, history: int) -> dict[str, torch.Tensor]:
-    """Imagination start states with their reconstructed actor histories."""
+  def sample_windows_with_history(
+    self, batch: int, history: int, length: int
+  ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Sample ``length``-step windows inside one segment plus their reset-padded
+    ``history``-step observation history ending at each window start ``t``."""
+    n = 2 * batch + 64
     lo = (self.count_t - self.capacity).clamp_min(0) + history - 1
+    t = self._uniform(lo, self.count_t - length + 1, n)
+    e = torch.randint(0, self.num_envs, (n,), device=self.device)
+    ok = self._gather("episode", t, e) == self._gather("episode", t + length - 1, e)
+    idx = torch.sort((~ok).to(torch.uint8), stable=True).indices[:batch]
+    t, e, ok = t[idx], e[idx], ok[idx]
+    back = torch.arange(history - 1, -1, -1, device=self.device)  # oldest first
+    ep_step = self._gather("ep_step", t, e).long()
+    offset = torch.minimum(back[None], ep_step[:, None])
+    hist = self._gather("obs", t[:, None] - offset, e[:, None].expand_as(offset))
+    return t, e, ok, hist
+
+  def applied_actions(
+    self, t: torch.Tensor, env: torch.Tensor, length: int, delay: torch.Tensor
+  ) -> torch.Tensor:
+    """Reconstruct executed delayed actions over a ``length``-step window."""
+    j = torch.arange(length, device=self.device)[None]
+    ep0 = self._gather("ep_step", t, env).long()[:, None]
+    d = delay.long()[:, None]
+    valid = ep0 + j >= d
+    src_t = (t[:, None] + j - d).clamp_min(0)
+    acts = self._gather("action", src_t, env[:, None].expand_as(src_t))
+    return acts * valid[..., None].to(acts.dtype)
+
+  def sample_starts(
+    self, batch: int, history: int, action_delay_max: int = 0
+  ) -> dict[str, torch.Tensor]:
+    """Imagination start states with their reconstructed actor histories."""
+    need = max(history - 1, action_delay_max)
+    lo = (self.count_t - self.capacity).clamp_min(0) + need
     t = self._uniform(lo, self.count_t, batch)
     e = torch.randint(0, self.num_envs, (batch,), device=self.device)
     out = {k: self._gather(k, t, e) for k in ("state", "context", "clip", "frame")}
@@ -123,6 +156,13 @@ class Replay:
     ep_step = self._gather("ep_step", t, e).long()
     offset = torch.minimum(back[None], ep_step[:, None])
     out["history"] = self._gather("obs", t[:, None] - offset, e[:, None].expand_as(offset))
+    if action_delay_max > 0:
+      # Queue slots before step 0: [a_{t-1}, a_{t-2}, ..., a_{t-delay_max}, 0]
+      k = torch.arange(1, action_delay_max + 2, device=self.device)[None]
+      valid = ep_step[:, None] >= k
+      src_t = (t[:, None] - k).clamp_min(0)
+      q = self._gather("action", src_t, e[:, None].expand_as(src_t))
+      out["action_queue"] = q * valid[..., None].to(q.dtype)
     return out
 
   def state_dict(self) -> dict:

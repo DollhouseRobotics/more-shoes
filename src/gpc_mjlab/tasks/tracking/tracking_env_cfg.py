@@ -41,6 +41,8 @@ def make_tracking_env_cfg(
   nominal_physics: bool = False,
   reset_perturbation: bool = True,
   shoe_probability: float = 0.0,
+  shoe_solref: bool = False,
+  actuator_friction: bool = False,
 ) -> ManagerBasedRlEnvCfg:
   return ManagerBasedRlEnvCfg(
     scene=SceneCfg(terrain=TerrainEntityCfg(terrain_type="plane"), num_envs=num_envs),
@@ -61,7 +63,12 @@ def make_tracking_env_cfg(
       "physics": EventTermCfg(
         func=PhysicsRandomization,
         mode="reset",
-        params={"nominal": nominal_physics, "shoe_probability": shoe_probability},
+        params={
+          "nominal": nominal_physics,
+          "shoe_probability": shoe_probability,
+          "shoe_solref": shoe_solref,
+          "actuator_friction": actuator_friction,
+        },
       ),
     },
     rewards={},

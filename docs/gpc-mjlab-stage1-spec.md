@@ -1598,3 +1598,26 @@ prior. These are our settings; no paper defines this model.
 
 Engineering choices, runs and evidence are recorded in
 [head-model-implementation.md](head-model-implementation.md).
+
+## Stage 1a/1b World Adapter for shoe and dynamics transfer (2026-12-02)
+
+Decision (owner, 2026-12-02): explore replacing single-stage domain
+randomization with a two-stage SuperMimic × Any2Track × SHOES architecture on
+the 25-DoF policy interface (`fixed_joints = head_pan_joint, head_tilt_joint`)
+using the four-dataset union (`bones-15h-basic`, `bones-advanced`,
+`bones-floor`, `g1-getups`; `probe_share = 0`). The immediate deployment target
+is a Stage 1 tracker that stands stably in real sneakers with zero
+state-estimation observations, while remaining drop-in compatible with Stage 2
+prior training and CoLA downstream tasks.
+
+| Component | Selected contract | Provenance |
+| --- | --- | --- |
+| Stage 1a base | Train `Tracker` (encoder, 16×7 FSQ, decoder) in clean nominal physics (`nominal_physics = true`, bare feet, sensor noise and reset perturbations on) | Any2Track Stage 1 adapted to SuperMimic CQ |
+| Frozen teacher boundary | Freeze the complete Stage 1a `Tracker` (encoder, FSQ, decoder, normalizers) in Stage 1b so FSQ token semantics stay physics-invariant for Stage 2 | Decision (Robo-GPC compatibility) |
+| History encoder `φ` | 1D temporal ConvMLP over `H` frames (default 80 = 1.60 s at 50 Hz) of pure proprioception (`q - q_def, q̇, ω, g, a_prev`; no state estimation) → `e_t ∈ ℝ^128` | Any2Track `ConvMLP` |
+| Dynamics proxy `W_id` | Train-only autoregressive velocity-delta `WorldModel` (`[512, 512, 256, 256, 128]`) conditioned only on `e_t` over `N = 16` steps (`L_wm_id`), with reset-padded history | Any2Track proxy + SuperMimic `SI.compose` |
+| BPTT world model `W_priv` | Privileged `3 × 2048` `WorldModel(ctx_n)` drives 32-step differentiable BPTT for the decoder adapter while updating rolling `H`-frame history and `e_t` online | Adaptation (ablated against unified `W_id`, BPTT-only and RMA) |
+| Decoder adapter `ξ` | Zero-/identity-initialized modulation attached strictly to the frozen decoder; candidates ablated: `anyadapter` (Any2Track), `shoes_film` / `shoes_film_obs` (SHOES bounded FiLM + `e_t`-conditioned action linear adapter), `lora` (low-rank + multi-layer `e_t`), and `action_residual` | Any2Track + SHOES adaptation |
+| Expanded Stage 1b domains | Parametric sneakers (`shoe_probability = 0.5–0.75`), foot contact compliance (`geom_solref ∈ [0.02, 0.08]` s), actuator `dof_frictionloss`/`dof_damping` `[0.5, 2.0]×`, per-episode action delay (`0–2` ticks), and mid-episode XY velocity pushes (`0.6 m/s`) | Adaptation (ablated progressively D0 → D3) |
+
+Defaults in `Stage1Cfg` keep existing Stage 1 behavior unchanged (`adapter_type = ""`, `nominal_physics = false`, `shoe_solref = false`, `actuator_friction = false`, `action_delay_max = 0`, `push_vel_max = 0`). Checkpoints save through private Hugging Face storage (`dollhouserobotics/dollhouse-g1-25dof-world-adapter`, lean `resume_noreplay.pt` per `saving-training-artifacts`) alongside local Miniverse runs.

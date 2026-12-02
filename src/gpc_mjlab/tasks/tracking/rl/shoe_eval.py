@@ -26,6 +26,7 @@ import torch
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1.shoes import Shoe, apply_shoe
+from gpc_mjlab.rl.adapter import build_tracker_from_state, tracker_history_len
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.tracking.mdp import jitter as J
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
@@ -136,6 +137,7 @@ def track_windows(
   targets = torch.zeros(T, n, len(names))
   valid = torch.zeros(T, n, dtype=torch.bool)
   prev, hist = torch.zeros(n, j.num), None
+  hlen = tracker_history_len(tracker)
   offs = torch.tensor(O.validate_reference_offsets(reference_offsets))
   for i in range(T):
     live = alive & (i < steps)
@@ -143,7 +145,7 @@ def track_windows(
       break
     s = state()
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
-    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+    hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     f = start + i
     ref_now = lib.state(clip, f).float()
     fut = lib.state(clip[:, None], f[:, None] + offs).float()
@@ -207,13 +209,17 @@ def _init_worker(
   action_clip: float,
   reference_offsets: tuple[int, ...],
   controlled_joints: tuple[str, ...] = G1.ACTION_JOINT_NAMES,
+  cfg_dict: dict | None = None,
 ) -> None:
   from gpc_mjlab.tasks.tracking.rl.stage1 import build_kinematics
 
   torch.set_num_threads(1)
-  j = O.PolicyJoints(controlled_joints)
-  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
-  tracker.load_state_dict(tracker_state)
+  cfg_stub = (
+    cfg_dict
+    if cfg_dict is not None
+    else {"fixed_joints": [n for n in G1.ACTION_JOINT_NAMES if n not in controlled_joints]}
+  )
+  tracker = build_tracker_from_state({"cfg": cfg_stub, "tracker": tracker_state}, device="cpu")
   kin, kin_torso = build_kinematics("cpu")
   names = sorted({w[0] for w in windows})
   lib = MotionLibrary(motions, "cpu", clip_names=names)
@@ -293,6 +299,7 @@ def evaluate_shoes(
   workers: int,
   reference_offsets: tuple[int, ...] = O.DEFAULT_REFERENCE_OFFSETS,
   controlled_joints: tuple[str, ...] = G1.ACTION_JOINT_NAMES,
+  cfg_dict: dict | None = None,
 ) -> list[dict]:
   """One result per shoe, in order, from ``workers`` processes (in this
   process when ``workers`` is 1; each worker needs about 1.5 GB).
@@ -311,13 +318,23 @@ def evaluate_shoes(
     return result
 
   if workers <= 1:
-    _init_worker(motions, windows, tracker_state, action_clip, reference_offsets, controlled_joints)
+    _init_worker(
+      motions, windows, tracker_state, action_clip, reference_offsets, controlled_joints, cfg_dict
+    )
     return [report(s, _evaluate_one(s, robot_xml, out_dir, poses)) for s in shoes]
   with ProcessPoolExecutor(
     workers,
     mp_context=multiprocessing.get_context("spawn"),
     initializer=_init_worker,
-    initargs=(motions, windows, tracker_state, action_clip, reference_offsets, controlled_joints),
+    initargs=(
+      motions,
+      windows,
+      tracker_state,
+      action_clip,
+      reference_offsets,
+      controlled_joints,
+      cfg_dict,
+    ),
   ) as pool:
     futures = [pool.submit(_evaluate_one, s, robot_xml, out_dir, poses) for s in shoes]
     return [report(s, f.result()) for s, f in zip(shoes, futures, strict=True)]

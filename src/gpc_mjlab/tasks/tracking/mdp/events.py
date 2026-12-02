@@ -64,9 +64,52 @@ NOMINAL = dict(
 SHOE_KEYS = ("sole_m", "drop_m", "toe_m", "heel_m", "width_m", "mass_kg")
 SHOE_DIM = len(SHOE_KEYS)
 SHOE_BOUNDS = {k: (0.0, SH.RANGES[k][1]) for k in SHOE_KEYS}
+SHOE_SOLREF_RANGE = (G1.FOOT_SOLREF_TIMECONST, 0.08)
+ACTUATOR_FRICTION_RANGE = (0.5, 2.0)
+ACTUATOR_DAMPING_RANGE = (0.5, 2.0)
 
 
-_BOUNDS: dict[tuple[str, int], tuple[torch.Tensor, torch.Tensor]] = {}
+_BOUNDS: dict[tuple, tuple[torch.Tensor, torch.Tensor]] = {}
+
+
+def context_dim_for(
+  shoe_context: bool = False,
+  shoe_solref: bool = False,
+  actuator_friction: bool = False,
+  action_delay_max: int = 0,
+) -> int:
+  dim = CONTEXT_DIM
+  if shoe_context:
+    dim += SHOE_DIM + (1 if shoe_solref else 0)
+  if actuator_friction:
+    dim += 2 * NJ
+  if action_delay_max > 0:
+    dim += 1
+  return dim
+
+
+def context_bounds(
+  device,
+  shoe_context: bool = False,
+  shoe_solref: bool = False,
+  actuator_friction: bool = False,
+  action_delay_max: int = 0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+  key = (str(device), shoe_context, shoe_solref, actuator_friction, action_delay_max)
+  if key not in _BOUNDS:
+    ranges = [r for v in RANGES.values() for r in v]
+    if shoe_context:
+      ranges += [SHOE_BOUNDS[k] for k in SHOE_KEYS]
+      if shoe_solref:
+        ranges += [(0.0, SHOE_SOLREF_RANGE[1] - SHOE_SOLREF_RANGE[0])]
+    if actuator_friction:
+      ranges += [ACTUATOR_FRICTION_RANGE] * NJ + [ACTUATOR_DAMPING_RANGE] * NJ
+    if action_delay_max > 0:
+      ranges += [(0.0, float(action_delay_max))]
+    lo = torch.tensor([r[0] for r in ranges], device=device)
+    hi = torch.tensor([r[1] for r in ranges], device=device)
+    _BOUNDS[key] = (lo, hi)
+  return _BOUNDS[key]
 
 
 def _bounds(device, dim: int = CONTEXT_DIM) -> tuple[torch.Tensor, torch.Tensor]:
@@ -84,19 +127,22 @@ def _bounds(device, dim: int = CONTEXT_DIM) -> tuple[torch.Tensor, torch.Tensor]
   return _BOUNDS[key]
 
 
-def normalize_context(context: torch.Tensor) -> torch.Tensor:
+def normalize_context(
+  context: torch.Tensor,
+  bounds: tuple[torch.Tensor, torch.Tensor] | None = None,
+) -> torch.Tensor:
   """Map each context entry to [-1, 1] over its selected range (the physics
-  context alone, or with the shoe parameters appended)."""
-  lo, hi = _bounds(context.device, context.shape[-1])
+  context alone, or with shoe/actuator/delay parameters appended)."""
+  lo, hi = _bounds(context.device, context.shape[-1]) if bounds is None else bounds
   return (2 * context - lo - hi) / (hi - lo)
 
 
 def shoe_lift(context: torch.Tensor) -> torch.Tensor:
   """Ankle raise (..., 1) of the shoe standing flat (``Shoe.ankle_raise_m``);
   zero for a bare foot or a context without shoe parameters."""
-  if context.shape[-1] == CONTEXT_DIM:
+  if context.shape[-1] < CONTEXT_DIM + SHOE_DIM:
     return torch.zeros_like(context[..., :1])
-  s = context[..., CONTEXT_DIM:]
+  s = context[..., CONTEXT_DIM : CONTEXT_DIM + SHOE_DIM]
   sole, drop, toe, heel = s[..., 0:1], s[..., 1:2], s[..., 2:3], s[..., 3:4]
   front, rear = SH.BARE_X_FRONT + toe, SH.BARE_X_REAR - heel
   return sole + drop * (front / (front - rear)).clamp(0.0, 1.0)
@@ -173,6 +219,8 @@ class PhysicsRandomization:
     "geom_aabb",
     "body_iquat",
   )
+  shoe_solref_fields = ("geom_solref",)
+  actuator_friction_fields = ("dof_frictionloss", "dof_damping")
   recompute = RecomputeLevel.set_const
 
   def __init__(self, cfg: EventTermCfg, env: ManagerBasedRlEnv):
@@ -180,10 +228,21 @@ class PhysicsRandomization:
     self.robot = env.scene["robot"]
     self.nominal = bool(cfg.params.get("nominal", False))
     self.shoe_probability = float(cfg.params.get("shoe_probability", 0.0))
+    self.shoe_solref = bool(cfg.params.get("shoe_solref", False))
+    self.actuator_friction = bool(cfg.params.get("actuator_friction", False))
     self.shoe = torch.zeros(env.num_envs, SHOE_DIM, device=env.device)
+    self.shoe_solref_delta = torch.zeros(env.num_envs, 1, device=env.device)
+    self.act_fric_damp = torch.ones(env.num_envs, 2 * NJ, device=env.device)
     self.lift = torch.zeros(env.num_envs, device=env.device)  # ankle raise, metres
+    extra_fields: tuple[str, ...] = ()
     if self.shoe_probability > 0:  # read by MJLab's event manager after construction
-      self.model_fields = type(self).model_fields + self.shoe_model_fields
+      extra_fields += self.shoe_model_fields
+      if self.shoe_solref:
+        extra_fields += self.shoe_solref_fields
+    if self.actuator_friction:
+      extra_fields += self.actuator_friction_fields
+    if extra_fields:
+      self.model_fields = type(self).model_fields + extra_fields
     lo, hi = _bounds(env.device)
     self.lo, self.hi = lo, hi
     self.context = torch.zeros(env.num_envs, CONTEXT_DIM, device=env.device)
@@ -224,7 +283,11 @@ class PhysicsRandomization:
     }
     if self.shoe_probability > 0:
       self.default |= {f: sim.get_default_field(f) for f in self.shoe_model_fields}
+      if self.shoe_solref:
+        self.default |= {f: sim.get_default_field(f) for f in self.shoe_solref_fields}
       self._resolve_shoes()
+    if self.actuator_friction:
+      self.default |= {f: sim.get_default_field(f) for f in self.actuator_friction_fields}
     self._resolved = True
 
   def _resolve_shoes(self) -> None:
@@ -314,6 +377,8 @@ class PhysicsRandomization:
     env_ids: torch.Tensor | None,
     nominal: bool = False,
     shoe_probability: float = 0.0,
+    shoe_solref: bool = False,
+    actuator_friction: bool = False,
   ) -> None:
     if not self._resolved:
       self._resolve()
@@ -346,6 +411,19 @@ class PhysicsRandomization:
     m.actuator_biasprm[e, c, 2] = d["actuator_biasprm"][self.ctrl, 2] * sg
     m.actuator_forcerange[e, c] = d["actuator_forcerange"][self.ctrl] * strength[..., None]
     m.dof_armature[e, self.dof[None]] = d["dof_armature"][self.dof] * arm
+    if self.actuator_friction:
+      if self.nominal:
+        f_s = torch.ones(n, NJ, device=env.device)
+        d_s = torch.ones(n, NJ, device=env.device)
+      else:
+        fl, fh = ACTUATOR_FRICTION_RANGE
+        dl, dh = ACTUATOR_DAMPING_RANGE
+        f_s = fl + torch.rand(n, NJ, device=env.device) * (fh - fl)
+        d_s = dl + torch.rand(n, NJ, device=env.device) * (dh - dl)
+      self.act_fric_damp[env_ids, :NJ] = f_s
+      self.act_fric_damp[env_ids, NJ:] = d_s
+      m.dof_frictionloss[e, self.dof[None]] = d["dof_frictionloss"][self.dof] * f_s
+      m.dof_damping[e, self.dof[None]] = d["dof_damping"][self.dof] * d_s
     bias_tree = torch.zeros(n, NJ, device=env.device)
     bias_tree[:, self.action_to_tree] = ctx[:, 5 : 5 + NJ]
     self.robot.data.encoder_bias[env_ids] = bias_tree
@@ -358,3 +436,9 @@ class PhysicsRandomization:
       self.shoe[env_ids] = shoe
       self.lift[env_ids] = shoe_lift(torch.cat((ctx, shoe), -1))[:, 0]
       self._write_shoes(env_ids, shoe)
+      if self.shoe_solref:
+        sr_lo, sr_hi = SHOE_SOLREF_RANGE
+        delta = torch.rand(n, 1, device=env.device) * (sr_hi - sr_lo) * shod
+        self.shoe_solref_delta[env_ids] = delta
+        sr = sr_lo + delta
+        m.geom_solref[e, self.foot_geoms[None], 0] = sr.expand(n, len(self.foot_geoms))
