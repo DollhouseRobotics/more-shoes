@@ -1077,12 +1077,16 @@ class Stage1Trainer:
     devices = [torch.device(self.device)] if self.device.startswith("cuda") else []
     metrics: dict[str, float] = {}
     with torch.random.fork_rng(devices=devices):
+      if devices:
+        torch.cuda.empty_cache()
       for tag, env in self.eval_envs.items():
         torch.manual_seed(self.cfg.eval_seed)
         metrics |= self._eval_rollout(env, tag)
         if self.ema is not None:
           torch.manual_seed(self.cfg.eval_seed)
           metrics |= self._eval_rollout(env, tag + "_ema", policy=self.ema)
+        if devices:
+          torch.cuda.empty_cache()
     after = self.training_fingerprint()
     metrics["eval/training_state_preserved"] = float(before == after)
     if before != after:
