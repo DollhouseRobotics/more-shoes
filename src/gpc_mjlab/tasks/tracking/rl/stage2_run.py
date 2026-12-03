@@ -91,8 +91,9 @@ def export_checkpoint(
   tracker = build_tracker_from_state(
     {
       "tracker": state["tracker"],
-      "cfg": {"fixed_joints": state["teacher"].get("fixed_joints", ())},
-      "adapter": state["teacher"].get("adapter"),
+      "cfg": state["teacher"].get(
+        "stage1_cfg", {"fixed_joints": state["teacher"].get("fixed_joints", ())}
+      ),
     },
     device="cpu",
   )

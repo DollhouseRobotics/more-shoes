@@ -78,7 +78,7 @@ def load_teacher(path: Path) -> tuple[Tracker, dict]:
     "reference_offsets": tuple(state["cfg"].get("reference_offsets", range(1, 11))),
     "history_len": tracker_history_len(tracker),
     "adapter_type": state["cfg"].get("adapter_type", ""),
-    "adapter": state.get("adapter"),
+    "stage1_cfg": state["cfg"],
     "fixed_joints": list(state["cfg"].get("fixed_joints", ())),
     "tracker_digest": tensor_digest(tracker.state_dict().values()),
     **joints.record(),
