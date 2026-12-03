@@ -29,6 +29,7 @@ from torch import nn
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from gpc_mjlab.rl import prior as P
+from gpc_mjlab.rl.adapter import tracker_history_len
 from gpc_mjlab.rl.networks import FSQ_HALF_LEVELS, Tracker
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
@@ -38,12 +39,12 @@ from gpc_mjlab.tasks.tracking.tracking_env_cfg import DECIMATION, PHYSICS_DT
 PAST_DIM = (O.HISTORY - 1) * O.OBS_DIM
 
 
-def interface(joints: O.PolicyJoints) -> tuple[tuple, tuple]:
+def interface(joints: O.PolicyJoints, history_len: int = O.HISTORY) -> tuple[tuple, tuple]:
   """ONNX inputs and outputs: the robot state and position targets stay 27-joint;
   ``prev_action``, ``action`` and the history have the policy width."""
   inputs = (
     ("robot_state", "float32", [1, 67]),
-    ("past_obs", "float32", [1, (O.HISTORY - 1) * joints.obs_dim]),
+    ("past_obs", "float32", [1, (history_len - 1) * joints.obs_dim]),
     ("prev_action", "float32", [1, joints.num]),
     ("reset", "float32", [1, 1]),
     ("uniform", "float32", [1, P.NUM_TOKENS]),
@@ -51,7 +52,7 @@ def interface(joints: O.PolicyJoints) -> tuple[tuple, tuple]:
   outputs = (
     ("position_targets", 27),
     ("action", joints.num),
-    ("history", joints.history_dim),
+    ("history", history_len * joints.obs_dim),
     ("fsq_codes", 16),
     ("tokens", P.NUM_TOKENS),
   )
@@ -91,6 +92,7 @@ class PriorPolicyGraph(nn.Module):
     self.prior = copy.deepcopy(prior).cpu().eval()
     self.tracker = copy.deepcopy(tracker).cpu().eval()
     self.joints = O.tracker_joints(tracker)
+    self.history_len = tracker_history_len(tracker)
     self.top_p, self.temperature, self.action_clip = top_p, temperature, action_clip
     names = G1.ACTION_JOINT_NAMES
     self.register_buffer("default_q", torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names]))
@@ -103,7 +105,7 @@ class PriorPolicyGraph(nn.Module):
     )
     tokens, _ = self.prior.generate(obs, uniform, self.top_p, self.temperature, export=True)
     codes = P.tokens_to_codes(tokens)
-    past = keep * past_obs + reset * obs.repeat(1, O.HISTORY - 1)
+    past = keep * past_obs + reset * obs.repeat(1, self.history_len - 1)
     history = torch.cat((past, obs), -1)
     action = self.tracker.decode(codes / FSQ_HALF_LEVELS, history)
     action = action.clamp(-self.action_clip, self.action_clip)
@@ -138,7 +140,7 @@ def export_model(
   Stage 1 contract layout with this model's tensors). The first output is the
   actuator targets. ``inputs``/``outputs`` default to ``interface(graph.joints)``."""
   if inputs is None:
-    inputs, outputs = interface(graph.joints)
+    inputs, outputs = interface(graph.joints, getattr(graph, "history_len", O.HISTORY))
   graph = graph.cpu().eval()
   path.parent.mkdir(parents=True, exist_ok=True)
   fast = torch.backends.mha.get_fastpath_enabled()
@@ -236,7 +238,7 @@ def build_bundle(
     FREE_JOINT=E.FREE_JOINT,
     OBS_DIM=graph.joints.obs_dim,
     ACTION_DIM=graph.joints.num,
-    HISTORY=O.HISTORY,
+    HISTORY=getattr(graph, "history_len", O.HISTORY),
     NUM_TOKENS=P.NUM_TOKENS,
   )
   template = (Path(__file__).parent / "miniverse_prior_policy.py").read_text()
@@ -307,7 +309,7 @@ def parity(graph: PriorPolicyGraph, onnx_path: Path, samples: list[tuple]) -> di
   (robot_state, past_obs, prev_action, reset, uniform)."""
   sess = _session(onnx_path)
   graph = graph.cpu().eval()
-  inputs, outputs = interface(graph.joints)
+  inputs, outputs = interface(graph.joints, getattr(graph, "history_len", O.HISTORY))
   worst = {n: 0.0 for n, _ in outputs}
   token_mismatch = 0
   for sample in samples:
@@ -324,7 +326,11 @@ def parity(graph: PriorPolicyGraph, onnx_path: Path, samples: list[tuple]) -> di
 
 
 def parity_samples(
-  starts: MotionLibrary, seed: int, count: int = 32, joints: O.PolicyJoints | None = None
+  starts: MotionLibrary,
+  seed: int,
+  count: int = 32,
+  joints: O.PolicyJoints | None = None,
+  history_len: int = O.HISTORY,
 ) -> list[tuple]:
   joints = O.PolicyJoints() if joints is None else joints
   gen = torch.Generator().manual_seed(seed)
@@ -337,7 +343,7 @@ def parity_samples(
     out.append(
       (
         s,
-        torch.randn(1, (O.HISTORY - 1) * joints.obs_dim, generator=gen),
+        torch.randn(1, (history_len - 1) * joints.obs_dim, generator=gen),
         torch.randn(1, joints.num, generator=gen),
         torch.tensor([[float(i % 4 == 0)]]),
         torch.rand(1, P.NUM_TOKENS, generator=gen),
@@ -347,13 +353,16 @@ def parity_samples(
 
 
 def latency(
-  onnx_path: Path, repeats: int = 50, joints: O.PolicyJoints | None = None
+  onnx_path: Path,
+  repeats: int = 50,
+  joints: O.PolicyJoints | None = None,
+  history_len: int = O.HISTORY,
 ) -> dict[str, float]:
   """Batch-1 ONNX Runtime CPU latency of one control step on this host."""
   import time
 
   sess = _session(onnx_path)
-  inputs = interface(O.PolicyJoints() if joints is None else joints)[0]
+  inputs = interface(O.PolicyJoints() if joints is None else joints, history_len)[0]
   feeds = {n: t.numpy() for (n, _, _), t in zip(inputs, _example(inputs), strict=True)}
   for _ in range(3):
     sess.run(None, feeds)
@@ -405,6 +414,7 @@ def closed_loop_check(
   exec(compile((bundle_dir / "policy.py").read_text(), "policy.py", "exec"), scope)
   view = E._Slices(model)
   j = O.tracker_joints(tracker)
+  hist_len = tracker_history_len(tracker)
   prior = copy.deepcopy(prior).cpu().eval()
   tracker = copy.deepcopy(tracker).cpu().eval()
   default_q = _default_q()
@@ -434,7 +444,7 @@ def closed_loop_check(
         s = torch.from_numpy(policy.robot_state(E._Step(data, view, {}, i).sim_data))
         obs = O.actor_observation(s, prev, torch.zeros(1, 27), default_q, j)
         hist = (
-          obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+          obs.repeat(1, hist_len) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
         )
         uniform = torch.from_numpy(policy.last_uniform)
         tokens, _ = prior.generate(obs, uniform, cfg.top_p, cfg.temperature)

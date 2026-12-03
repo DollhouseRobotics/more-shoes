@@ -22,7 +22,7 @@ import torch
 import torch.distributed as dist
 
 from gpc_mjlab.rl import prior as P
-from gpc_mjlab.rl.networks import Tracker
+from gpc_mjlab.rl.adapter import build_tracker_from_state
 from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import export as E
@@ -88,8 +88,14 @@ def export_checkpoint(
   )
   prior.load_state_dict(state["prior"])
   prior.eval()
-  tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
-  tracker.load_state_dict(state["tracker"])
+  tracker = build_tracker_from_state(
+    {
+      "tracker": state["tracker"],
+      "cfg": {"fixed_joints": state["teacher"].get("fixed_joints", ())},
+      "adapter": state["teacher"].get("adapter"),
+    },
+    device="cpu",
+  )
   tracker.eval().requires_grad_(False)
   starts = MotionLibrary(Path(motions), "cpu", clip_names=start_names)
   graph = X.PriorPolicyGraph(prior, tracker, cfg.top_p, cfg.temperature, cfg.action_clip)
@@ -107,7 +113,9 @@ def export_checkpoint(
     embodiment_from=run_dir_p / "bundle" / "source" / "embodiment",
   )
   onnx = Path(info["onnx"])
-  parity = X.parity(graph, onnx, X.parity_samples(starts, it, joints=j))
+  parity = X.parity(
+    graph, onnx, X.parity_samples(starts, it, joints=j, history_len=graph.history_len)
+  )
   loop = X.closed_loop_check(out, starts, prior, tracker, cfg)
   record = {
     "step": it,
@@ -119,7 +127,7 @@ def export_checkpoint(
     "native_sha256": native_sha256,
     "teacher": state["teacher"] | {"status": teacher_status},
     "parity": parity,
-    "latency": X.latency(onnx, joints=j),
+    "latency": X.latency(onnx, joints=j, history_len=graph.history_len),
     "closed_loop": loop,
   }
   (out.parent / f"iter_{it:07d}.json").write_text(json.dumps(record, indent=2))
