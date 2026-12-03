@@ -168,10 +168,10 @@ class Replay:
   def state_dict(self) -> dict:
     n = self.size
     if self.count <= self.capacity:
-      data = {k: v[:n] for k, v in self.data.items()}
-    else:  # rotate so that index 0 is the oldest slot
+      data = {k: v[:n].cpu() for k, v in self.data.items()}
+    else:  # rotate on CPU so saving never duplicates the multi-GB buffer in VRAM
       s = self.count % self.capacity
-      data = {k: torch.cat((v[s:], v[:s])) for k, v in self.data.items()}
+      data = {k: torch.cat((v[s:].cpu(), v[:s].cpu())) for k, v in self.data.items()}
     return {"count": self.count, "capacity": self.capacity, "data": data}
 
   def load_state_dict(self, state: dict) -> None:

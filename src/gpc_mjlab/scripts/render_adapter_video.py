@@ -250,7 +250,7 @@ def _rollout_frames(
           mujoco.mjv_initGeom(
             g,
             mujoco.mjtGeom.mjGEOM_CYLINDER,
-            np.array([0.14, 0.14, 0.003]),
+            np.array([0.16, 0.003, 0.0]),
             np.array([origin_xy[0], origin_xy[1], 0.003]),
             np.eye(3).ravel(),
             np.array([0.18, 0.82, 0.44, 0.55], dtype=np.float32),
