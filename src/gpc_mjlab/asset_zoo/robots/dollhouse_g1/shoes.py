@@ -21,10 +21,20 @@ randomizer cannot add or remove geoms) and changes, on both feet:
             at the nominal 0.02 s and only 1.0 mm at 0.05 s, so this softens
             contact dynamics rather than modeling millimetres of compression
 
-``Shoe()`` is the bare foot and leaves the model unchanged. Curved (rocker)
-soles and toe spring cannot be represented by straight capsules. These are
-evaluation and future-randomization proposals, not measured shoes: the ranges
-below are placeholders until real sneakers are measured.
+``Shoe()`` is the bare foot and leaves the model unchanged. The flat layout
+above cannot represent curved (rocker) soles or toe spring, and its ``RANGES``
+are placeholders.
+
+Profile shoes (``Shoe.profile``, our adaptation, spec "Shoe profile
+randomization") re-pose the same seven capsules as a sole profile instead:
+a flat section at the two lateral edges from the heel bevel to the rocker
+apex at ``BARE_X_FRONT + toe_m``, a forefoot rocker of two chords per edge
+from the apex to the shoe tip at ``BARE_X_FRONT + tip_m`` (a parabola, close
+to a circular arc, leaving the tip at ``rocker_rad`` above the flat plane),
+and a central heel-bevel capsule rising by ``heel_bevel_m`` over the last
+``HEEL_BEVEL_LEN`` of the heel. ``soft_m`` widens the contact ``solimp``
+transition (a softer, deeper-sinking sole). ``PROFILE_RANGES`` come from
+published shoe geometry scaled to youth size 4-5 sneakers on this foot.
 """
 
 from __future__ import annotations
@@ -46,6 +56,8 @@ BARE_X_REAR = -0.054
 BARE_HALF_WIDTH = 0.026  # outermost capsule axis
 BARE_SOLE_Z = -0.035  # capsule axis z (-0.025) minus radius (0.01)
 UPPER_HEIGHT = 0.06  # shoe upper above the bare sole, for the mass model
+CAPSULE_RADIUS = 0.01
+HEEL_BEVEL_LEN = 0.025  # profile shoes: heel bevel length at the rear of the flat section
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,11 @@ class Shoe:
   mass_kg: float = 0.0
   friction: float = G1.NOMINAL_FOOT_FRICTION
   solref_timeconst: float = G1.FOOT_SOLREF_TIMECONST
+  profile: bool = False  # profile layout (rocker, heel bevel, soft sole)
+  rocker_rad: float = 0.0  # rocker angle at the tip
+  tip_m: float = 0.0  # shoe tip ahead of the bare toe
+  heel_bevel_m: float = 0.0
+  soft_m: float = 0.0  # added solimp width
 
   def stack_at(self, x: np.ndarray | float) -> np.ndarray:
     """Sole stack below the bare sole at ankle-frame x: ``sole_m`` at the
@@ -84,6 +101,121 @@ RANGES = dict(
   friction=(0.6, 1.5),
   solref_timeconst=(0.02, 0.04),
 )
+
+
+# Profile shoes: youth US 4Y-5Y sneakers (foot 222-232 mm) on this 186 mm foot.
+# Sources and derivations: docs/gpc-mjlab-stage1-spec.md "Shoe profile randomization".
+# ``toe_m`` places the rocker apex (negative: behind the bare toe), ``tip_m`` the
+# shoe tip, ``rocker_rad`` the rocker angle at the tip (toe spring).
+PROFILE_RANGES = dict(
+  sole_m=(0.008, 0.028),
+  drop_m=(0.0, 0.02),
+  toe_m=(-0.075, 0.02),
+  heel_m=(0.0, 0.02),
+  width_m=(0.005, 0.025),
+  mass_kg=(0.12, 0.35),
+  rocker_rad=(0.05, 0.35),
+  tip_m=(0.025, 0.06),
+  heel_bevel_m=(0.0, 0.008),
+  soft_m=(0.0, 0.008),
+  friction=(0.6, 1.2),
+  solref_timeconst=(0.02, 0.04),
+)
+PROFILE_KEYS = ("rocker_rad", "tip_m", "heel_bevel_m", "soft_m")
+
+
+def profile_segments(sole, drop, toe, heel, width, rocker, tip, heel_bevel, xp=np):
+  """Capsule axis endpoints (..., 7, 3) of a profile sole in the ankle-roll
+  frame, for ``foot1``..``foot7`` of either foot. Parameters broadcast (scalars,
+  or arrays/tensors of shape (..., 1)); ``xp`` is ``numpy`` or ``torch``.
+
+  Segments: flat section at -y/+y, rocker chord 1 at -y/+y, rocker chord 2 at
+  -y/+y, central heel bevel."""
+  r = CAPSULE_RADIUS
+  xr, xf = BARE_X_REAR - heel, BARE_X_FRONT + toe
+  toe_len = xp.clip(tip - toe, 0.005, None)  # rocker length, apex to tip
+  toe_spring = 0.5 * toe_len * xp.tan(rocker)  # tip lift of the parabola
+  xb, xm, xt = xr + HEEL_BEVEL_LEN, xf + 0.5 * toe_len, xf + toe_len
+  yw = BARE_HALF_WIDTH + 0.5 * width
+
+  def axis_z(x, rise):
+    stack = sole + drop * xp.clip((xf - x) / (xf - xr), 0.0, 1.0)
+    return BARE_SOLE_Z + r - stack + rise
+
+  zb, zf = axis_z(xb, 0.0), axis_z(xf, 0.0)
+  zm, zt = axis_z(xm, 0.25 * toe_spring), axis_z(xt, toe_spring)
+  zr = axis_z(xr, heel_bevel)
+  zero = 0.0 * xr
+
+  broadcast = xp.broadcast_arrays if xp is np else xp.broadcast_tensors
+
+  def point(x, y, z):
+    return xp.stack(broadcast(x + zero, y + zero, z + zero), -1)
+
+  ends = [
+    (point(xb, -yw, zb), point(xf, -yw, zf)),
+    (point(xb, yw, zb), point(xf, yw, zf)),
+    (point(xf, -yw, zf), point(xm, -yw, zm)),
+    (point(xf, yw, zf), point(xm, yw, zm)),
+    (point(xm, -yw, zm), point(xt, -yw, zt)),
+    (point(xm, yw, zm), point(xt, yw, zt)),
+    (point(xr, zero, zr), point(xb, zero, zb)),
+  ]
+  a = xp.stack([e[0] for e in ends], -2)
+  b = xp.stack([e[1] for e in ends], -2)
+  return a, b
+
+
+def profile_index(capsule_name: str) -> int:
+  """Profile segment of ``<side>_foot<i>_collision``: ``i - 1``."""
+  return int(capsule_name.split("_foot")[1].split("_")[0]) - 1
+
+
+def profile_gauntlet_shoes() -> list[Shoe]:
+  """Named profile shoes spanning youth sneaker families (parameters in
+  ``PROFILE_RANGES`` units), plus one beyond the training ranges. Families are
+  modelled on published adult lab data scaled to a size 4Y-5Y foot, not on
+  measured pairs, except ``hw_size4_fit`` (the g1-2 sneaker of 2026-12-04, fitted
+  to its standing logs in sim)."""
+
+  def shoe(name, sole, drop, toe, heel, width, mass, rocker, tip, bevel, soft, friction=0.9):
+    return Shoe(
+      name,
+      sole,
+      drop,
+      toe,
+      heel,
+      width,
+      mass,
+      friction,
+      G1.FOOT_SOLREF_TIMECONST,
+      profile=True,
+      rocker_rad=rocker,
+      tip_m=tip,
+      heel_bevel_m=bevel,
+      soft_m=soft,
+    )
+
+  return [
+    shoe("flat_court", 0.012, 0.006, 0.015, 0.010, 0.020, 0.30, 0.10, 0.035, 0.0, 0.001),
+    shoe("everyday_trainer", 0.020, 0.010, -0.030, 0.010, 0.015, 0.22, 0.20, 0.045, 0.004, 0.004),
+    shoe("hw_size4_fit", 0.020, 0.016, -0.020, 0.010, 0.010, 0.30, 0.17, 0.045, 0.004, 0.003),
+    shoe("soft_walker", 0.022, 0.013, -0.025, 0.010, 0.015, 0.20, 0.20, 0.040, 0.005, 0.008),
+    shoe("cushioned_rocker", 0.025, 0.005, -0.060, 0.015, 0.020, 0.20, 0.30, 0.050, 0.007, 0.006),
+    shoe("extreme_rocker_ood", 0.030, 0.022, -0.090, 0.015, 0.010, 0.35, 0.42, 0.065, 0.010, 0.011),
+  ]
+
+
+def random_profile_shoes(count: int, seed: int, prefix: str = "profile") -> list[Shoe]:
+  rng = np.random.default_rng(seed)
+  return [
+    Shoe(
+      name=f"{prefix}_{i:02d}",
+      profile=True,
+      **{k: float(rng.uniform(*r)) for k, r in PROFILE_RANGES.items()},
+    )
+    for i in range(count)
+  ]
 
 
 def random_shoes(count: int, seed: int, prefix: str = "random") -> list[Shoe]:
@@ -151,7 +283,8 @@ def _with_shoe_mass(body: mujoco.MjsBody, shoe: Shoe) -> None:
   R = R.reshape(3, 3)
   I0 = R @ np.diag(body.inertia) @ R.T
   r = 0.01
-  x0, x1 = BARE_X_REAR - shoe.heel_m - r, BARE_X_FRONT + shoe.toe_m + r
+  tip = max(shoe.tip_m, shoe.toe_m + 0.005) if shoe.profile else shoe.toe_m
+  x0, x1 = BARE_X_REAR - shoe.heel_m - r, BARE_X_FRONT + tip + r
   half_y = BARE_HALF_WIDTH + r + 0.5 * shoe.width_m
   z0 = BARE_SOLE_Z - (shoe.sole_m + 0.5 * shoe.drop_m)
   z1 = BARE_SOLE_Z + UPPER_HEIGHT
@@ -175,11 +308,27 @@ def _with_shoe_mass(body: mujoco.MjsBody, shoe: Shoe) -> None:
 
 def apply_shoe(spec: mujoco.MjSpec, shoe: Shoe) -> mujoco.MjSpec:
   """Fit ``shoe`` to both feet of a Dollhouse G1 spec in place."""
+  if shoe.profile:
+    a, b = profile_segments(
+      shoe.sole_m,
+      shoe.drop_m,
+      shoe.toe_m,
+      shoe.heel_m,
+      shoe.width_m,
+      shoe.rocker_rad,
+      shoe.tip_m,
+      shoe.heel_bevel_m,
+    )
   for name in FOOT_CAPSULES:
     g = spec.geom(name)
     if np.isnan(g.fromto[0]):
       raise ValueError(f"{name} is not defined by fromto")
-    g.fromto = _shoe_capsule(g.fromto, shoe)
+    if shoe.profile:
+      i = profile_index(name)
+      g.fromto = np.concatenate((a[i], b[i]))
+      g.solimp[2] += shoe.soft_m
+    else:
+      g.fromto = _shoe_capsule(g.fromto, shoe)
     g.friction[0] = shoe.friction
     g.solref[0] = shoe.solref_timeconst
   if shoe.mass_kg > 0:

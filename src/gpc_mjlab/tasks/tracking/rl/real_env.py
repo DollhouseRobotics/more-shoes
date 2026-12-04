@@ -26,6 +26,7 @@ from gpc_mjlab.tasks.tracking.config.dollhouse_g1.env_cfgs import (  # noqa: E40
   dollhouse_g1_tracking_env_cfg,
 )
 from gpc_mjlab.tasks.tracking.mdp import observations as O  # noqa: E402
+from gpc_mjlab.tasks.tracking.mdp import push as P  # noqa: E402
 from gpc_mjlab.tasks.tracking.mdp import rewards as R  # noqa: E402
 from gpc_mjlab.tasks.tracking.mdp.commands import (  # noqa: E402
   MotionCommand,
@@ -116,17 +117,23 @@ def reference_window(
   clip: torch.Tensor,
   frame: torch.Tensor,
   reference_offsets: Sequence[int] = FUTURE_OFFSETS,
+  hold: torch.Tensor | None = None,
 ):
   """Current alignment anchor and ten conditioning samples, padded past clip end.
 
   The physics reward/failure target is always frame +1, not the first sample.
+  ``hold`` marks push episodes, whose samples all repeat the held frame
+  (``push.held_reference`` then zeroes their velocities).
   """
   reference_offsets = O.validate_reference_offsets(reference_offsets)
   key = (str(frame.device), reference_offsets)
   if key not in _OFFSETS:  # built once: no host copy inside captured updates
     _OFFSETS[key] = torch.tensor(reference_offsets, device=frame.device)
   offsets = _OFFSETS[key]
-  return lib.state(clip, frame), lib.state(clip[..., None], frame[..., None] + offsets)
+  future = frame[..., None] + offsets
+  if hold is not None:
+    future = torch.where(hold[..., None], frame[..., None], future)
+  return lib.state(clip, frame), lib.state(clip[..., None], future)
 
 
 class RealEnv:
@@ -148,6 +155,7 @@ class RealEnv:
     shoe_probability: float = 0.0,
     shoe_solref: bool = False,
     shoe_ranges: dict | None = None,
+    shoe_profile: bool = False,
     actuator_friction: bool = False,
     action_delay_max: int = 0,
     push_interval_s: float = 0.0,
@@ -159,6 +167,7 @@ class RealEnv:
     reward_anchor: int = R.ANCHOR,
     sensor_noise: bool = True,
     joints: O.PolicyJoints | None = None,
+    push: P.PushSetup | None = None,
   ):
     """``cuda_graphs`` replays the pure per-step torch calculations (encoder
     features, forward kinematics and rewards) and the reset-time ``set_const`` from CUDA
@@ -174,7 +183,12 @@ class RealEnv:
 
     ``joints`` is the policy interface: actions, previous actions and the
     observation history have its width, and ``step`` expands actions to 27
-    targets with fixed joints at the default pose. Default: all 27 joints."""
+    targets with fixed joints at the default pose. Default: all 27 joints.
+    ``push`` turns this into a push-recovery training environment
+    (``mdp/push.py``): a ``push.share`` of resets become push episodes on a
+    held standing reference, the scheduled force acts on ``torso_link``,
+    every episode carries the event state ``pstate`` into replay and rewards
+    add the foot-slide cost."""
     self.joints = O.PolicyJoints(device=device) if joints is None else joints
     self.reference_offsets = O.validate_reference_offsets(reference_offsets)
     cfg = dollhouse_g1_tracking_env_cfg(
@@ -184,6 +198,7 @@ class RealEnv:
       shoe_probability=shoe_probability,
       shoe_solref=shoe_solref,
       shoe_ranges=shoe_ranges,
+      shoe_profile=shoe_profile,
       actuator_friction=actuator_friction,
     )
     self.nominal_physics = nominal_physics
@@ -233,6 +248,13 @@ class RealEnv:
     self.episode = torch.zeros(n, dtype=torch.long, device=device)
     self.next_episode_id = 0
     self.done = torch.zeros(n, dtype=torch.bool, device=device)
+    self.ep_limit = torch.full((n,), episode_steps, dtype=torch.long, device=device)
+    self.push = push
+    if push is not None:
+      self.pstate = torch.zeros(n, P.P_DIM, device=device)
+      self.cmd.standing_starts = push.standing_starts
+      self.torso_body = self.robot.find_bodies("^torso_link$")[0]
+      self._push_outcome = self._step_outcome_push
     self._features = lambda s, now, fut: O.encoder_features(
       self.kin_torso, s, now, fut, self.joints
     )
@@ -242,6 +264,8 @@ class RealEnv:
     if cuda_graphs and device.startswith("cuda"):
       self._features = GraphedFn(self._features)
       self._outcome = GraphedFn(self._outcome)
+      if push is not None:
+        self._push_outcome = GraphedFn(self._push_outcome)
       capture_set_const(self.env)
 
   # --- state and observations -------------------------------------------
@@ -274,6 +298,9 @@ class RealEnv:
     if len(env_ids) == 0:
       return
     self.cmd.assignment = assignment
+    if self.push is not None:
+      is_push = torch.rand(len(env_ids), device=self.device) < self.push.share
+      self.cmd.hold[env_ids] = is_push & (assignment is None)
     self.env.reset(env_ids=env_ids)
     if self.action_delay_max > 0:
       if self.nominal_physics:
@@ -284,6 +311,10 @@ class RealEnv:
         )
       self.action_queue[env_ids] = 0.0
     s = self.state()[env_ids]
+    if self.push is not None:
+      stance = P.foot_lowest(self.kin(s), self.phys.lift[env_ids]) < P.CONTACT_M
+      self.pstate[env_ids] = self.push.new_state(self.cmd.hold[env_ids], stance)
+      self.ep_limit[env_ids] = self.push.episode_steps(self.pstate[env_ids], self.episode_steps)
     zero = torch.zeros(len(env_ids), self.joints.num, device=self.device)
     obs = self.observe(s, zero, env_ids)
     self.history[env_ids] = obs[:, None].expand(-1, self.history_len, -1)
@@ -300,9 +331,13 @@ class RealEnv:
   # --- policy step --------------------------------------------------------
   def policy_inputs(self):
     s = self.state()
+    hold = self.cmd.hold if self.push is not None else None
     ref_now, ref_future = reference_window(
-      self.lib, self.cmd.clip, self.cmd.frame, self.reference_offsets
+      self.lib, self.cmd.clip, self.cmd.frame, self.reference_offsets, hold
     )
+    if self.push is not None:
+      ref_now = P.held_reference(ref_now, self.pstate)
+      ref_future = P.held_reference(ref_future, self.pstate)
     if self.lift_encoder_ref and self.shoe_context:
       lift = self.phys.lift[:, None]
       ref_now = lift_reference(ref_now, lift)
@@ -333,6 +368,21 @@ class RealEnv:
       )["total"]
     return terms
 
+  def _step_outcome_push(self, s_next, ref_raw, action, prev_action, pstate):
+    """``_step_outcome`` for a push environment: advances the event state,
+    tracks the re-anchored reference and adds the foot-slide cost. Returns
+    (terms, next event state, moved reference)."""
+    p_next, push_terms = P.advance(
+      pstate, s_next, self.kin(s_next), ref_raw, self.push.weights, self.phys.lift
+    )
+    ref_next = P.held_reference(ref_raw, p_next)
+    terms = self._step_outcome(s_next, ref_next, action, prev_action)
+    terms["tracking"] = terms["total"]
+    terms["foot_slide"] = push_terms["foot_slide"] * self.reward_scale
+    terms["total"] = terms["tracking"] + terms["foot_slide"]
+    terms |= {k: push_terms[k] for k in ("slide_speed2", "window")}
+    return terms, p_next, ref_next
+
   def step(self, action: torch.Tensor, auto_reset: bool = True) -> dict[str, torch.Tensor]:
     """Advance one policy step with the executed normalized ``action``
     (controlled width; fixed joints hold their default pose).
@@ -360,6 +410,11 @@ class RealEnv:
     full = self.joints.expand(applied)
     tree_action = torch.empty_like(full)
     tree_action[:, self.a2t] = full
+    if self.push is not None:
+      force = P.force_world(self.pstate)
+      self.robot.write_external_wrench_to_sim(
+        force[:, None], torch.zeros_like(force)[:, None], body_ids=self.torso_body
+      )
     self.env.step(tree_action)
     s_next = self.state()
     # A diverged world (non-finite physics state) ends its episode as a
@@ -378,11 +433,18 @@ class RealEnv:
     # MotionCommand advances exactly one policy frame, independently of the
     # encoder preview cadence (whose first conditioning sample may be zero).
     ref_next = lift_reference(self.lib.state(clip, frame_next), self.phys.lift[:, None])
-    terms = self._outcome(s_next, ref_next, action, self.prev_action)
+    pstate = None
+    if self.push is not None:
+      pstate = self.pstate.clone()
+      terms, self.pstate, ref_next = self._push_outcome(
+        s_next, ref_next, action, self.prev_action, pstate
+      )
+    else:
+      terms = self._outcome(s_next, ref_next, action, self.prev_action)
     failure, dz, dg = R.physical_failure(s_next, ref_next)
     failure = failure | diverged
     clip_end = frame_next >= self.lib.lengths[clip] - 1
-    timeout = self.ep_len + 1 >= self.episode_steps
+    timeout = self.ep_len + 1 >= self.ep_limit
     reward = terms["total"]
     force = self.env.sim.data.actuator_force[:, self.ctrl]
     limit = self.env.sim.model.actuator_forcerange[:, self.ctrl, 1]
@@ -403,6 +465,8 @@ class RealEnv:
       clip_end=clip_end & ~failure,
       timeout=timeout & ~failure & ~clip_end,
     )
+    if pstate is not None:
+      transition["push"] = pstate
     self.ep_disc_return += (self.gamma ** self.ep_len.float()) * reward
     self.ep_diagnostic_return += (self.gamma ** self.ep_len.float()) * terms["diagnostic"]
     self.ep_return += reward
@@ -431,8 +495,20 @@ class RealEnv:
     return dict(transition=transition, info=info)
 
   def _finish(self, done: torch.Tensor, failure: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Episode statistics, sampler updates and resets for finished episodes.
+    Push episodes report only their own outcomes and never touch the sampler."""
     ids = done.nonzero(as_tuple=False).squeeze(-1)
     out = {}
+    if len(ids) == 0:
+      return out
+    every = ids
+    if self.push is not None:
+      held = self.cmd.hold[ids]
+      p = self.pstate[ids[held]]
+      out["push_failed"] = failure[ids[held]].float()
+      out["push_force"] = torch.stack((P.col(p, "fx"), P.col(p, "fy")), -1).norm(dim=-1)
+      out["push_touchdowns"] = P.col(p, "touchdowns")
+      ids = ids[~held]
     if len(ids):
       start = self.cmd.start_frame[ids]
       available = torch.minimum(
@@ -441,7 +517,7 @@ class RealEnv:
       normalized = self.ep_disc_return[ids] / (
         self.reward_scale * max_discounted_return(available, self.gamma)
       )
-      out = dict(
+      out |= dict(
         length=self.ep_len[ids].float(),
         ret=self.ep_return[ids],
         normalized=normalized,
@@ -453,5 +529,5 @@ class RealEnv:
         if isinstance(self.sampler, ReturnSampler) and self.sampler.recent_share:
           self.sampler.record_failures(self.cmd.clip[ids], self.cmd.frame[ids], failure[ids])
         self.sampler.update(self.cmd.start_bin[ids], normalized)
-      self.reset(ids)
+    self.reset(every)
     return out

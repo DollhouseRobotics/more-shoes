@@ -19,6 +19,9 @@ pair from ``shoes.py``, with sole, drop, toe, heel, width and mass drawn
 uniformly from ``shoes.RANGES`` (per-key ``shoe_ranges`` overrides, e.g. a
 negative ``toe_m`` for a shortened rocker-like sole); otherwise the feet stay bare. Friction keeps
 the foot-friction draw above and the contact time constant stays nominal.
+With ``shoe_profile`` the shoes are profile shoes (``shoes.profile_segments``):
+``shoes.PROFILE_RANGES`` with four more parameters (rocker angle, shoe tip,
+heel bevel, soft-sole ``solimp`` width) and ``SHOE_PROFILE_DIM`` context entries.
 The realized shoe parameters (zeros when bare) are kept in ``shoe``; trainers
 that opt in append them to the context (``SHOE_DIM`` entries).
 
@@ -65,6 +68,13 @@ NOMINAL = dict(
 SHOE_KEYS = ("sole_m", "drop_m", "toe_m", "heel_m", "width_m", "mass_kg")
 SHOE_DIM = len(SHOE_KEYS)
 SHOE_BOUNDS = {k: (0.0, SH.RANGES[k][1]) for k in SHOE_KEYS}
+# Profile shoes: the six keys above, then the profile keys. Normalization spans
+# the sampled range and zero (bare), so a negative toe stays inside [-1, 1].
+SHOE_PROFILE_KEYS = SHOE_KEYS + SH.PROFILE_KEYS
+SHOE_PROFILE_DIM = len(SHOE_PROFILE_KEYS)
+SHOE_PROFILE_BOUNDS = {
+  k: (min(0.0, SH.PROFILE_RANGES[k][0]), SH.PROFILE_RANGES[k][1]) for k in SHOE_PROFILE_KEYS
+}
 SHOE_SOLREF_RANGE = (G1.FOOT_SOLREF_TIMECONST, 0.08)
 ACTUATOR_FRICTION_RANGE = (0.5, 2.0)
 ACTUATOR_DAMPING_RANGE = (0.5, 2.0)
@@ -78,10 +88,11 @@ def context_dim_for(
   shoe_solref: bool = False,
   actuator_friction: bool = False,
   action_delay_max: int = 0,
+  shoe_profile: bool = False,
 ) -> int:
   dim = CONTEXT_DIM
   if shoe_context:
-    dim += SHOE_DIM + (1 if shoe_solref else 0)
+    dim += (SHOE_PROFILE_DIM if shoe_profile else SHOE_DIM) + (1 if shoe_solref else 0)
   if actuator_friction:
     dim += 2 * NJ
   if action_delay_max > 0:
@@ -95,11 +106,14 @@ def context_bounds(
   shoe_solref: bool = False,
   actuator_friction: bool = False,
   action_delay_max: int = 0,
+  shoe_profile: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-  key = (str(device), shoe_context, shoe_solref, actuator_friction, action_delay_max)
+  key = (str(device), shoe_context, shoe_solref, actuator_friction, action_delay_max, shoe_profile)
   if key not in _BOUNDS:
     ranges = [r for v in RANGES.values() for r in v]
-    if shoe_context:
+    if shoe_context and shoe_profile:
+      ranges += [SHOE_PROFILE_BOUNDS[k] for k in SHOE_PROFILE_KEYS]
+    elif shoe_context:
       ranges += [SHOE_BOUNDS[k] for k in SHOE_KEYS]
       if shoe_solref:
         ranges += [(0.0, SHOE_SOLREF_RANGE[1] - SHOE_SOLREF_RANGE[0])]
@@ -121,6 +135,8 @@ def _bounds(device, dim: int = CONTEXT_DIM) -> tuple[torch.Tensor, torch.Tensor]
     ranges = [r for v in RANGES.values() for r in v]
     if dim == CONTEXT_DIM + SHOE_DIM:
       ranges += [SHOE_BOUNDS[k] for k in SHOE_KEYS]
+    elif dim == CONTEXT_DIM + SHOE_PROFILE_DIM:
+      ranges += [SHOE_PROFILE_BOUNDS[k] for k in SHOE_PROFILE_KEYS]
     assert len(ranges) == dim, f"unknown context width {dim}"
     lo = torch.tensor([r[0] for r in ranges], device=device)
     hi = torch.tensor([r[1] for r in ranges], device=device)
@@ -221,6 +237,7 @@ class PhysicsRandomization:
     "body_iquat",
   )
   shoe_solref_fields = ("geom_solref",)
+  shoe_profile_fields = ("geom_solimp",)
   actuator_friction_fields = ("dof_frictionloss", "dof_damping")
   recompute = RecomputeLevel.set_const
 
@@ -230,15 +247,18 @@ class PhysicsRandomization:
     self.nominal = bool(cfg.params.get("nominal", False))
     self.shoe_probability = float(cfg.params.get("shoe_probability", 0.0))
     self.shoe_solref = bool(cfg.params.get("shoe_solref", False))
-    ranges = SH.RANGES | {k: tuple(v) for k, v in cfg.params.get("shoe_ranges", {}).items()}
-    unknown = set(ranges) - set(SH.RANGES)
+    self.shoe_profile = bool(cfg.params.get("shoe_profile", False))
+    base = SH.PROFILE_RANGES if self.shoe_profile else SH.RANGES
+    self.shoe_keys = SHOE_PROFILE_KEYS if self.shoe_profile else SHOE_KEYS
+    ranges = base | {k: tuple(v) for k, v in cfg.params.get("shoe_ranges", {}).items()}
+    unknown = set(ranges) - set(base)
     if unknown:
       raise ValueError(f"unknown shoe_ranges keys {sorted(unknown)}")
     self.shoe_lo, self.shoe_hi = (
-      torch.tensor([ranges[k][i] for k in SHOE_KEYS], device=env.device) for i in (0, 1)
+      torch.tensor([ranges[k][i] for k in self.shoe_keys], device=env.device) for i in (0, 1)
     )
     self.actuator_friction = bool(cfg.params.get("actuator_friction", False))
-    self.shoe = torch.zeros(env.num_envs, SHOE_DIM, device=env.device)
+    self.shoe = torch.zeros(env.num_envs, len(self.shoe_keys), device=env.device)
     self.shoe_solref_delta = torch.zeros(env.num_envs, 1, device=env.device)
     self.act_fric_damp = torch.ones(env.num_envs, 2 * NJ, device=env.device)
     self.lift = torch.zeros(env.num_envs, device=env.device)  # ankle raise, metres
@@ -247,6 +267,8 @@ class PhysicsRandomization:
       extra_fields += self.shoe_model_fields
       if self.shoe_solref:
         extra_fields += self.shoe_solref_fields
+      if self.shoe_profile:
+        extra_fields += self.shoe_profile_fields
     if self.actuator_friction:
       extra_fields += self.actuator_friction_fields
     if extra_fields:
@@ -267,8 +289,11 @@ class PhysicsRandomization:
 
   def _resolve(self) -> None:
     robot, sim = self.robot, self.env.sim
-    geom_local, _ = robot.find_geoms(G1.FOOT_GEOMS)
+    geom_local, geom_names = robot.find_geoms(G1.FOOT_GEOMS)
     self.foot_geoms = robot.indexing.geom_ids[torch.tensor(geom_local, device=self.env.device)]
+    self.profile_index = torch.tensor(
+      [SH.profile_index(n) for n in geom_names], device=self.env.device
+    )
     self.torso = int(robot.indexing.body_ids[robot.find_bodies("^torso_link$")[0][0]])
     tree = list(robot.joint_names)
     self.action_to_tree = torch.tensor(
@@ -293,6 +318,8 @@ class PhysicsRandomization:
       self.default |= {f: sim.get_default_field(f) for f in self.shoe_model_fields}
       if self.shoe_solref:
         self.default |= {f: sim.get_default_field(f) for f in self.shoe_solref_fields}
+      if self.shoe_profile:
+        self.default |= {f: sim.get_default_field(f) for f in self.shoe_profile_fields}
       self._resolve_shoes()
     if self.actuator_friction:
       self.default |= {f: sim.get_default_field(f) for f in self.actuator_friction_fields}
@@ -317,8 +344,8 @@ class PhysicsRandomization:
     batched ``shoes.apply_shoe`` without its friction and solref. Bare envs
     get the exact default values."""
     m, d, g, f = self.env.sim.model, self.default, self.foot_geoms, self.feet
-    sole, drop, toe, heel, width, mass = shoe.double().unbind(-1)
-    sole, drop, toe, heel, width, mass = (v[:, None] for v in (sole, drop, toe, heel, width, mass))
+    params = [v[:, None] for v in shoe.double().unbind(-1)]
+    sole, drop, toe, heel, width, mass = params[:SHOE_DIM]
     front_x, rear_x = SH.BARE_X_FRONT + toe, SH.BARE_X_REAR - heel
 
     def moved(p: torch.Tensor, dx: torch.Tensor) -> torch.Tensor:
@@ -328,9 +355,18 @@ class PhysicsRandomization:
       stack = sole + drop * ((front_x - x) / (front_x - rear_x)).clamp(0.0, 1.0)
       return torch.stack((x, y, p[None, :, 2] - stack), -1)
 
-    long = self.cap_long[None].double()
-    a = moved(self.cap_rear, toe * (1 - long) - heel * long)
-    b = moved(self.cap_front, toe.expand(-1, len(g)))
+    if self.shoe_profile:
+      rocker, tip, heel_bevel, soft = params[SHOE_DIM:]
+      a, b = SH.profile_segments(
+        *(v[:, 0] for v in (sole, drop, toe, heel, width, rocker, tip, heel_bevel)),
+        xp=torch,
+      )  # (n, 7, 3) per profile segment
+      a, b = a[:, self.profile_index], b[:, self.profile_index]
+      front_x = SH.BARE_X_FRONT + torch.maximum(tip, toe + 0.005)  # shoe tip, for the mass model
+    else:
+      long = self.cap_long[None].double()
+      a = moved(self.cap_rear, toe * (1 - long) - heel * long)
+      b = moved(self.cap_front, toe.expand(-1, len(g)))
     axis = b - a
     half = 0.5 * axis.norm(dim=-1)
     v = axis / (2 * half[..., None])
@@ -350,6 +386,10 @@ class PhysicsRandomization:
     put("geom_rbound", radius + half, d["geom_rbound"][g], gi)
     aabb = torch.stack((radius.expand_as(half), radius.expand_as(half), radius + half), -1)
     put("geom_aabb", aabb, d["geom_aabb"].reshape(-1, 2, 3)[g, 1], gi, 1)  # local half sizes
+    if self.shoe_profile:  # softer sole: wider solimp transition
+      put(
+        "geom_solimp", d["geom_solimp"][g, 2].double()[None] + soft, d["geom_solimp"][g, 2], gi, 2
+      )
     # Foot inertials: the link plus a uniform box shoe (sole and a 6 cm upper).
     m0, p0 = d["body_mass"][f].double(), d["body_ipos"][f].double()  # (2,), (2, 3)
     R0 = K.quat_to_matrix(d["body_iquat"][f].double())
@@ -387,6 +427,7 @@ class PhysicsRandomization:
     shoe_probability: float = 0.0,
     shoe_solref: bool = False,
     shoe_ranges: dict | None = None,
+    shoe_profile: bool = False,
     actuator_friction: bool = False,
   ) -> None:
     if not self._resolved:
@@ -439,7 +480,7 @@ class PhysicsRandomization:
     if self.shoe_probability > 0:
       shod = torch.rand(n, 1, device=env.device) < self.shoe_probability
       lo, hi = self.shoe_lo, self.shoe_hi
-      shoe = (lo + torch.rand(n, SHOE_DIM, device=env.device) * (hi - lo)) * shod
+      shoe = (lo + torch.rand(n, len(lo), device=env.device) * (hi - lo)) * shod
       self.shoe[env_ids] = shoe
       self.lift[env_ids] = shoe_lift(torch.cat((ctx, shoe), -1))[:, 0]
       self._write_shoes(env_ids, shoe)

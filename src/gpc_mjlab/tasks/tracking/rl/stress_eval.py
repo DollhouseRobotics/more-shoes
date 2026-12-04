@@ -21,7 +21,7 @@ import numpy as np
 import torch
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-from gpc_mjlab.asset_zoo.robots.dollhouse_g1.shoes import Shoe, apply_shoe
+from gpc_mjlab.asset_zoo.robots.dollhouse_g1.shoes import Shoe, apply_shoe, profile_gauntlet_shoes
 from gpc_mjlab.rl.adapter import tracker_history_len
 from gpc_mjlab.tasks.tracking.mdp import jitter as J
 from gpc_mjlab.tasks.tracking.mdp import observations as O
@@ -89,6 +89,11 @@ def default_stress_conditions() -> list[StressCondition]:
     StressCondition("rocker_t20_d10_delay1", shoe=rocker_t20_d10, action_delay=1),
     StressCondition("rocker_t20_d16_delay1_hw", shoe=rocker_t20_d16, action_delay=1),
     StressCondition("rocker_t45_d10_delay1_ood", shoe=rocker_t45_d10, action_delay=1),
+    # Profile shoes (rocker, toe spring, heel bevel, soft sole), 1-tick delay as on g1-2.
+    *(
+      StressCondition(f"profile_{s.name}_delay1", shoe=s, action_delay=1)
+      for s in profile_gauntlet_shoes()
+    ),
   ]
 
 

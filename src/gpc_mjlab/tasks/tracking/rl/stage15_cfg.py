@@ -34,6 +34,7 @@ CONTRACT_FIELDS = (
 class Stage15Cfg(Stage1Cfg):
   # --- Specification (ER Stage II organization, spec Stage 1.5) ---
   acquisition_fraction: float = 0.8  # real envs on challenging clips; rest consolidate
+  push_share: float = 0.0  # no push episodes in Stage 1.5 (Stage 1 default 0.2)
   # --- Required, uncalibrated: lambda_con in L_acq + lambda_con L_con ---
   consolidation_weight: float | None = None
   # --- Engineering choices ---
