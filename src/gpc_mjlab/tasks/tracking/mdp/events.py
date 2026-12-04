@@ -111,10 +111,11 @@ def context_bounds(
   key = (str(device), shoe_context, shoe_solref, actuator_friction, action_delay_max, shoe_profile)
   if key not in _BOUNDS:
     ranges = [r for v in RANGES.values() for r in v]
-    if shoe_context and shoe_profile:
-      ranges += [SHOE_PROFILE_BOUNDS[k] for k in SHOE_PROFILE_KEYS]
-    elif shoe_context:
-      ranges += [SHOE_BOUNDS[k] for k in SHOE_KEYS]
+    if shoe_context:
+      if shoe_profile:
+        ranges += [SHOE_PROFILE_BOUNDS[k] for k in SHOE_PROFILE_KEYS]
+      else:
+        ranges += [SHOE_BOUNDS[k] for k in SHOE_KEYS]
       if shoe_solref:
         ranges += [(0.0, SHOE_SOLREF_RANGE[1] - SHOE_SOLREF_RANGE[0])]
     if actuator_friction:
