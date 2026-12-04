@@ -254,6 +254,9 @@ class MotionCommand(CommandTerm):
     self.assignment: tuple[torch.Tensor, torch.Tensor] | None = None
     self.action_to_tree: torch.Tensor | None = None
     self.start_lift: torch.Tensor | None = None  # per-env shoe ankle raise (events.py)
+    # Push episodes (mdp/push.py): the reference holds a standing start frame.
+    self.hold = torch.zeros_like(self.clip, dtype=torch.bool)
+    self.standing_starts = None  # callable n -> (clip, frame), set with push episodes
 
   def attach(
     self, library: MotionLibrary, sampler: ReturnSampler | None, action_to_tree: torch.Tensor
@@ -269,7 +272,7 @@ class MotionCommand(CommandTerm):
 
   def _update_command(self, env_ids: torch.Tensor | None) -> None:
     if env_ids is None:
-      self.frame += 1
+      self.frame += (~self.hold).long()
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
     if self.library is None:
@@ -283,9 +286,16 @@ class MotionCommand(CommandTerm):
       assert self.sampler is not None
       bins = self.sampler.sample(n)
       clip, frame = lib.sample_start(bins)
+    hold = self.hold[env_ids]
+    if self.standing_starts is not None:
+      held_clip, held_frame = self.standing_starts(n)
+      clip, frame = torch.where(hold, held_clip, clip), torch.where(hold, held_frame, frame)
+      bins = torch.where(hold, torch.full_like(bins, -1), bins)
     self.clip[env_ids], self.frame[env_ids] = clip, frame
     self.start_bin[env_ids], self.start_frame[env_ids] = bins, frame
     ref = lib.state(clip, frame)
+    ref[:, 7:13] *= ~hold[:, None]  # a held frame has zero velocity
+    ref[:, 40:67] *= ~hold[:, None]
     if self.start_lift is not None:  # physics events, shoes included, ran before this
       ref[:, 2] += self.start_lift[env_ids]
     write_start_state(

@@ -77,6 +77,7 @@ def main() -> None:
   p.add_argument("--workers", type=int, default=2)
   args = p.parse_args()
   stored = json.loads((args.run_dir / "config.json").read_text())
+  stored.setdefault("push_share", 0.0)  # runs from before push episodes trained without
   stored["actor_betas"] = tuple(stored["actor_betas"])
   stored["example_clips"] = tuple(stored["example_clips"])
   cfg = Stage1Cfg(**stored)

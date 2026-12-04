@@ -798,6 +798,51 @@ leave training unchanged.
   shoe-adapted 203,061 tracker are committed with Git LFS under
   `models/stage1/`; other run outputs stay out of Git.
 
+### Push-recovery episodes (owner, 2026-12-04)
+
+Our adaptation, not part of SuperMimic or Robo-GPC, and on by default. It is
+the "slide-only" recipe selected after the push-recovery ablations in the
+private `DollhouseRobotics/push-mimic` repository (`docs/results-2026-11-23.md`,
+`docs/push-mimic-spec.md`): pushes plus a foot-slide cost reached the same
+touchdowns (about 2.5 at 250 N, against 5.5 without pushes), foot slide and
+clean tracking as recipes with touchdown, capture-point, tilt and settle terms,
+and reproduced at a second seed. Code: `tasks/tracking/mdp/push.py`,
+evaluation `tasks/tracking/rl/push_eval.py` (`gpc-evaluate-push`).
+`push_share=0` turns it off and keeps the CQ network widths and replay.
+
+- Share and start state: a share of training resets, rising from
+  `push_share_start` 5% to `push_share` 20% over `push_share_ramp` 3,000
+  updates, start from a standing frame of the training motions (both
+  calibrated reference feet planted for ten frames, pelvis planar speed below
+  0.3 m/s). The reference holds that frame with zero velocity. Push episodes
+  are excluded from the return sampler and focus statistics.
+- Push: horizontal force on `torso_link` at its centre of mass, direction
+  uniform in 360°, onset 0.3–1.0 s, duration 0.1–0.3 s, magnitude uniform from
+  50 N to a curriculum maximum that starts at 100 N and rises by 25 N up to
+  250 N whenever at least 80% of the last 200 or more push episodes within
+  25 N of the maximum end without a failure. The actor never sees the push.
+  The episode ends 1 s after the re-anchoring window.
+- Re-anchoring: from the push start until 1.5 s after it ends, the held
+  reference follows the robot's root position and heading, then stays there,
+  so tracking resumes where the robot recovered instead of pulling it back.
+  Rewards, the CQ contact bonus and the SuperMimic termination are otherwise
+  unchanged, in push and tracking episodes alike.
+- Foot slide: −w · Σ_feet gate · |v_xy|² per step, gate 1 when the lowest of the
+  heel, centre and toe sole probes is within 1 cm of the floor, fading to 0 at
+  3 cm. w = 1.2 in push episodes and 0.5 in tracking episodes, before
+  `reward_scale` (tracking is at most 5 per step); calibrated by replaying a
+  policy trained without the term.
+- Event state: each environment carries a 12-scalar push state (schedule,
+  reference anchor, stance, window touchdowns). Replay stores it, so
+  imagination advances the same pure function (`push.advance`) on imagined
+  states. The world model receives the acting force in the pelvis frame
+  (3 inputs, per 100 N); the critic gets 6 privileged push features (push
+  episode, force acting, window, phase, force in the heading frame). Both are
+  zero for tracking episodes. A Stage 1.5 run from a push-trained checkpoint
+  keeps these inputs at zero.
+- Configurations stored before push episodes have no `push_share`; loading
+  them defaults it to 0, as they were trained.
+
 ## Training-state preservation
 
 Evaluation, recording and other side rollouts must preserve in-progress

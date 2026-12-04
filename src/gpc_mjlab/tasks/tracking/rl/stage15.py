@@ -37,6 +37,7 @@ from gpc_mjlab.rl import state_increments as SI
 from gpc_mjlab.rl.networks import Critic, Tracker, WorldModel, tracker_weights
 from gpc_mjlab.rl.replay import Replay
 from gpc_mjlab.tasks.tracking.mdp import observations as O
+from gpc_mjlab.tasks.tracking.mdp import push as P
 from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
 from gpc_mjlab.tasks.tracking.mdp.events import CONTEXT_DIM
 from gpc_mjlab.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
@@ -62,6 +63,7 @@ ROLE_SUM_KEYS = tuple(
 def stage1_cfg(d: dict) -> Stage1Cfg:
   names = {f.name for f in fields(Stage1Cfg)}
   d = {k: v for k, v in d.items() if k in names}
+  d.setdefault("push_share", 0.0)  # checkpoints from before push episodes trained without
   d["actor_betas"] = tuple(d["actor_betas"])
   d["example_clips"] = tuple(d.get("example_clips", ()))
   if "reference_offsets" in d:
@@ -204,10 +206,14 @@ class Stage15Trainer(Stage1Trainer):
     )
 
     self.tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j).to(device)
+    # A push-trained Stage 1 keeps its push inputs; Stage 1.5 has no push
+    # episodes, so they stay zero (``world_context``, ``critic_features``).
+    self.push_inputs = self.init_cfg.push_share > 0
+    force_in, push_in = (3, P.CRITIC_DIM) if self.push_inputs else (0, 0)
     self.world = WorldModel(
-      j.local_dim, j.num, CONTEXT_DIM, SI.increment_dim(j), SI.state_error_dim(j)
+      j.local_dim, j.num, CONTEXT_DIM + force_in, SI.increment_dim(j), SI.state_error_dim(j)
     ).to(device)
-    self.critic = Critic(critic_dim(j)).to(device)
+    self.critic = Critic(critic_dim(j) + push_in).to(device)
     self.tracker.load_state_dict(state["tracker"])
     self.world.load_state_dict(state["world"])
     self.critic.load_state_dict(state["critic"])

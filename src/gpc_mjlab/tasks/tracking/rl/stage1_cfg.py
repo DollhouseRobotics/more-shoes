@@ -82,6 +82,21 @@ class Stage1Cfg:
   probe_share: float = 0.15
   probe_start: int = 1000
   probe_every: int = 125
+  # --- Push recovery (our adaptation; spec "Push-recovery episodes", mdp/push.py) ---
+  # The slide-only recipe (2026-12-04). 0 disables push episodes; the world
+  # model, critic and replay then keep their CQ widths.
+  push_share: float = 0.2  # final share of training resets that are push episodes
+  push_share_start: float = 0.05
+  push_share_ramp: int = 3000  # iterations from push_share_start to push_share
+  push_force_min: float = 50.0
+  push_force_start: float = 100.0  # initial curriculum maximum, N
+  push_force_max: float = 250.0
+  push_force_step: float = 25.0
+  push_success_gate: float = 0.8
+  push_curriculum_episodes: int = 200  # push endings near the top force per decision
+  push_window_steps: int = 75  # re-anchoring continues 1.5 s after the push ends
+  push_slide_weight: float = 1.2  # push episodes, before reward_scale (tracking max 5/step)
+  push_track_slide_weight: float = 0.5  # normal tracking episodes
 
   def steps_for_iteration(self, iteration: int) -> int:
     return int((iteration + 1) / self.utd + 1e-9) - int(iteration / self.utd + 1e-9)
@@ -93,6 +108,15 @@ class Stage1Cfg:
     floor = self.lr_floor_ratio * base
     x = min(iteration, self.lr_decay_iterations) / self.lr_decay_iterations
     return floor + (base - floor) * 0.5 * (1 + math.cos(math.pi * x))
+
+  def push_weights(self):
+    from gpc_mjlab.tasks.tracking.mdp.push import PushWeights
+
+    return PushWeights(
+      window_steps=self.push_window_steps,
+      slide_push=self.push_slide_weight,
+      slide_track=self.push_track_slide_weight,
+    )
 
   def to_dict(self) -> dict:
     return asdict(self)

@@ -42,6 +42,7 @@ from gpc_mjlab.rl.replay import Replay
 from gpc_mjlab.tasks.tracking.mdp import jitter as J
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 from gpc_mjlab.tasks.tracking.mdp import observations as O
+from gpc_mjlab.tasks.tracking.mdp import push as P
 from gpc_mjlab.tasks.tracking.mdp import rewards as R
 from gpc_mjlab.tasks.tracking.mdp.commands import ReturnSampler
 from gpc_mjlab.tasks.tracking.mdp.events import (
@@ -121,6 +122,10 @@ class GraphedUpdate:
 
 class Stage1Trainer:
   ctx_dim = CONTEXT_DIM  # world-model/critic context width (wider with shoe context)
+  push: P.PushSetup | None = None  # push-recovery episodes (mdp/push.py), cfg.push_share > 0
+  # World-model push-force and critic push-feature inputs; zeros without push
+  # episodes (Stage 1.5 from a push-trained checkpoint, evaluation transitions).
+  push_inputs = False
   graphed = False  # CUDA-graph updates (set by __init__; subclasses with own setup stay eager)
   amp_dtype: torch.dtype | None = None
 
@@ -153,6 +158,21 @@ class Stage1Trainer:
     # and an always-shod evaluation env next to the bare one.
     self.ctx_dim = CONTEXT_DIM + (SHOE_DIM if cfg.shoe_context else 0)
     shoes = dict(shoe_context=cfg.shoe_context, reference_offsets=cfg.reference_offsets, joints=j)
+    self.init_reference_contacts()
+    self.push = None
+    if cfg.push_share > 0:
+      contacts = self.ref_contact
+      if contacts is None:
+        contacts = self._calibrated_contacts()
+      self.push = P.PushSetup(
+        weights=cfg.push_weights(),
+        standing=P.standing_frames(self.lib, contacts),
+        force_min=cfg.push_force_min,
+        force_max=cfg.push_force_start,
+      )
+      if len(self.push.standing) == 0:
+        raise ValueError("no standing reference frames for push episodes")
+    self.push_inputs = self.push is not None
     # cuda_graphs: encoder features, rewards and reset-time set_const replay
     # from CUDA graphs, bitwise equal to eager.
     self.train_env = RealEnv(
@@ -168,8 +188,10 @@ class Stage1Trainer:
       shoe_probability=cfg.shoe_probability,
       reward_scale=cfg.reward_scale,
       reward_anchor=cfg.reward_anchor,
+      push=self.push,
       **shoes,
     )
+    self.push_stats = {"success": [], "force": []}  # recent push outcomes for the curriculum
     self.eval_starts = None
     if cfg.eval_manifest:
       suite = json.loads(Path(cfg.eval_manifest).read_text())["starts"]
@@ -232,11 +254,13 @@ class Stage1Trainer:
       torch.manual_seed(cfg.seed + 100)
       self.tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j).to(device)
       torch.manual_seed(cfg.seed + 200)
+      force_in = 3 if self.push_inputs else 0  # acting push force, pelvis frame
       self.world = WorldModel(
-        j.local_dim, j.num, self.ctx_dim, SI.increment_dim(j), SI.state_error_dim(j)
+        j.local_dim, j.num, self.ctx_dim + force_in, SI.increment_dim(j), SI.state_error_dim(j)
       ).to(device)
       torch.manual_seed(cfg.seed + 300)
-      self.critic = Critic(critic_dim(j) - CONTEXT_DIM + self.ctx_dim).to(device)
+      push_in = P.CRITIC_DIM if self.push_inputs else 0
+      self.critic = Critic(critic_dim(j) - CONTEXT_DIM + self.ctx_dim + push_in).to(device)
     self.critic.VALUE_SCALE = 100.0 * cfg.reward_scale
     self.ema = (
       copy.deepcopy(self.tracker).eval().requires_grad_(False) if cfg.policy_ema_decay else None
@@ -246,7 +270,15 @@ class Stage1Trainer:
     # Graphed updates need fused, capturable Adam with the learning rate held
     # in a device tensor that the schedule fills (same Adam arithmetic).
     self.init_optimizers()
-    self.replay = Replay(cfg.replay_capacity, cfg.num_envs, device, self.ctx_dim, j.num, j.obs_dim)
+    self.replay = Replay(
+      cfg.replay_capacity,
+      cfg.num_envs,
+      device,
+      self.ctx_dim,
+      j.num,
+      j.obs_dim,
+      extra={"push": P.P_DIM} if self.push is not None else None,
+    )
     self.default_q = self.train_env.default_q
     self.action_scale = torch.tensor(
       [G1.ACTION_SCALE[n] for n in G1.ACTION_JOINT_NAMES], device=device
@@ -258,7 +290,6 @@ class Stage1Trainer:
     self.normalizers_fitted = False
     self.stats: dict[str, list] = {}
     self.optim_rng: dict[str, dict] = {}
-    self.init_reference_contacts()
     self.probe_env = None
     self.probe_state = None
     self.probe_rng = torch.Generator(device=device).manual_seed(cfg.seed + 20000)
@@ -306,12 +337,26 @@ class Stage1Trainer:
   def init_reference_contacts(self) -> None:
     self.ref_contact = self.lib.contacts
     if self.cfg.contact_weight and self.ref_contact is None:
-      contacts = []
-      for c, length in enumerate(self.lib.lengths.tolist()):
-        frame = torch.arange(length, device=self.device)
-        clip = torch.full_like(frame, c)
-        contacts.append(R.calibrated_reference_contact(self.kin(self.lib.state(clip, frame))))
-      self.ref_contact = torch.cat(contacts)
+      self.ref_contact = self._calibrated_contacts()
+
+  def _calibrated_contacts(self) -> torch.Tensor:
+    contacts = []
+    for c, length in enumerate(self.lib.lengths.tolist()):
+      frame = torch.arange(length, device=self.device)
+      clip = torch.full_like(frame, c)
+      contacts.append(R.calibrated_reference_contact(self.kin(self.lib.state(clip, frame))))
+    return torch.cat(contacts)
+
+  def world_context(self, ctx_n: torch.Tensor, p: torch.Tensor | None, state: torch.Tensor):
+    """World-model context input: with push inputs, the acting push force too
+    (zero without an event state)."""
+    if not self.push_inputs:
+      return ctx_n
+    force = torch.zeros_like(ctx_n[..., :3]) if p is None else P.force_input(p, state)
+    return torch.cat((ctx_n, force), -1)
+
+  def push_features(self, p: torch.Tensor, state: torch.Tensor):
+    return P.critic_features(p, state, self.push.weights.window_steps)
 
   def init_optimizers(self) -> None:
     """CQ optimizers, shared with refinement so checkpoint moments stay compatible."""
@@ -364,26 +409,44 @@ class Stage1Trainer:
     left = (lib.lengths[clip] - 1 - frame).clamp(0, self.cfg.value_horizon_frames)
     return (left.float() / self.cfg.value_horizon_frames)[..., None]
 
-  def critic_features(self, state, prev_action, ctx_n, remaining, ref_now, encoder):
-    return torch.cat(
-      (
-        O.local_state(state, self.joints),
-        ctx_n,
-        prev_action,
-        encoder,
-        O.anchor_errors(self.kin_torso, state, ref_now),
-        remaining,
-      ),
-      -1,
+  def critic_features(self, state, prev_action, ctx_n, remaining, ref_now, encoder, push=None):
+    parts = (
+      O.local_state(state, self.joints),
+      ctx_n,
+      prev_action,
+      encoder,
+      O.anchor_errors(self.kin_torso, state, ref_now),
+      remaining,
     )
+    if self.push_inputs and push is None:  # no event state: a normal episode
+      push = torch.zeros(*state.shape[:-1], P.CRITIC_DIM, device=state.device)
+    return torch.cat(parts if push is None else (*parts, push), -1)
 
   def _imagine_step(
-    self, s, hist, prev, ctx_n, bias, lift, ref_now, fut, ref_next, contact, remaining, noise
+    self,
+    s,
+    hist,
+    prev,
+    ctx_n,
+    bias,
+    lift,
+    ref_now,
+    fut,
+    ref_next,
+    contact,
+    remaining,
+    noise,
+    p=None,
   ):
-    """One differentiable imagined policy step (compiled as a unit)."""
+    """One differentiable imagined policy step (compiled as a unit). With push
+    episodes ``p`` is the event state (``mdp/push.py``) before the step."""
     cfg, j = self.cfg, self.joints
+    push_feat = None
+    if p is not None:
+      ref_now, fut = P.held_reference(ref_now, p), P.held_reference(fut, p)
+      push_feat = self.push_features(p, s)
     enc = O.encoder_features(self.kin_torso, s, ref_now, fut, j)
-    feat = self.critic_features(s, prev, ctx_n, remaining, ref_now, enc).detach()
+    feat = self.critic_features(s, prev, ctx_n, remaining, ref_now, enc, push_feat).detach()
     # The encoder and FSQ stay FP32 so rounding assigns the same codes as the
     # FP32 deployment graph; bf16 moves pre-round values across code boundaries.
     latent, codes, bounded = self.tracker.encode(enc)
@@ -393,21 +456,29 @@ class Stage1Trainer:
     clipped = (action.abs() > cfg.action_clip).float().mean()
     action = action.clamp(-cfg.action_clip, cfg.action_clip)
     with self._amp():
-      inc = self.world.increment(O.local_state(s, j), action, ctx_n)
+      inc = self.world.increment(O.local_state(s, j), action, self.world_context(ctx_n, p, s))
     s_next = SI.compose(s, inc.float(), j, self.default_q)
     ref_next = lift_reference(ref_next, lift)  # target +1 regardless of preview offsets
-    r = self.reward_terms(s_next, ref_next, action, prev)["total"]
+    r, p_next = self.reward_terms(s_next, ref_next, action, prev)["total"], None
+    if p is not None:  # foot slide, and the held reference re-anchored to the robot
+      p_next, push_terms = P.advance(p, s_next, self.kin(s_next), ref_next, self.push.weights)
+      ref_next = P.held_reference(ref_next, p_next)
+      r = self.reward_terms(s_next, ref_next, action, prev)["total"] + push_terms["total"]
     if cfg.contact_weight:
       r = r + R.contact_bonus(self.kin(s_next), contact, cfg.contact_weight)
-    r = r * cfg.reward_scale
     p_fail = R.soft_failure(s_next, ref_next)
+    r = r * cfg.reward_scale
     obs = O.actor_observation(s_next, action, bias, self.default_q, j) + noise
     hist = torch.cat((hist[:, 1:], obs[:, None]), 1)
-    return feat, codes.detach(), bounded.detach(), clipped, action, s_next, r, p_fail, hist
+    return feat, codes.detach(), bounded.detach(), clipped, action, s_next, r, p_fail, hist, p_next
 
-  def _terminal_features(self, s, prev, ctx_n, ref_now, fut, remaining):
+  def _terminal_features(self, s, prev, ctx_n, ref_now, fut, remaining, p=None):
+    push_feat = None
+    if p is not None:
+      ref_now, fut = P.held_reference(ref_now, p), P.held_reference(fut, p)
+      push_feat = self.push_features(p, s)
     enc = O.encoder_features(self.kin_torso, s, ref_now, fut, self.joints)
-    return self.critic_features(s, prev, ctx_n, remaining, ref_now, enc)
+    return self.critic_features(s, prev, ctx_n, remaining, ref_now, enc, push_feat)
 
   def _record(self, **values) -> None:
     """Accumulate metrics without reading the device; ``pop_stats`` syncs once."""
@@ -468,8 +539,10 @@ class Stage1Trainer:
               f"real_{tag}/err_body_pos_m": (t["err_body_pos_m"] * m).sum() / n,
             }
           )
+      if self.push is not None:
+        self._record_push(info, tr)
       ep = info["episodes"]
-      if ep:
+      if ep and "length" in ep:
         self._record(**{"episodes/finished": len(ep["length"])})
         self._record_samples("episodes/length_s", ep["length"] / POLICY_HZ)
         self._record_samples("episodes/normalized_return", ep["normalized"])
@@ -484,12 +557,66 @@ class Stage1Trainer:
           }
         )
 
+  def _record_push(self, info: dict, tr: dict) -> None:
+    """Push-episode and foot-slide metrics of one collection step."""
+    t, ep = info["terms"], info["episodes"]
+    held = P.col(tr["push"], "push") > 0.5
+    n_held = held.float().sum().clamp_min(1)
+    track = (~held).float()
+    n_track = track.sum().clamp_min(1)
+    self._record(
+      **{
+        "push/share_live": held.float().mean(),
+        "push/force_max": self.push.force_max,
+        "push/share_target": self.push.share,
+        "push/window_fraction": t["window"].mean(),
+        "push/reward_foot_slide": (t["foot_slide"] * held).sum() / n_held,
+        "push/reward_tracking": (t["tracking"] * held).sum() / n_held,
+        "push/foot_slide_speed2": (t["slide_speed2"] * held).sum() / n_held,
+        "real/reward_foot_slide": (t["foot_slide"] * track).sum() / n_track,
+        "real/foot_slide_speed2": (t["slide_speed2"] * track).sum() / n_track,
+      }
+    )
+    if ep and "push_failed" in ep and len(ep["push_failed"]):
+      self._record_samples("push/episode_failed", ep["push_failed"])
+      self._record_samples("push/episode_force_n", ep["push_force"])
+      self._record_samples("push/episode_touchdowns", ep["push_touchdowns"])
+      self.push_stats["success"].append(1 - ep["push_failed"])
+      self.push_stats["force"].append(ep["push_force"])
+
+  def update_push_curriculum(self) -> dict[str, float]:
+    """Share ramps from ``push_share_start`` to ``push_share`` over
+    ``push_share_ramp`` updates; the force range widens by ``push_force_step``
+    while pushes near the current maximum succeed at least ``push_success_gate``."""
+    cfg, push = self.cfg, self.push
+    x = min(1.0, self.iteration / max(cfg.push_share_ramp, 1))
+    push.share = cfg.push_share_start + x * (cfg.push_share - cfg.push_share_start)
+    out = {}
+    if self.iteration % cfg.log_interval == 0 and self.push_stats["success"]:
+      ok = torch.cat(self.push_stats["success"])
+      force = torch.cat(self.push_stats["force"])
+      hard = force >= push.force_max - cfg.push_force_step
+      out["push/success_rate"] = float(ok.mean())
+      if int(hard.sum()) >= cfg.push_curriculum_episodes:
+        rate = float(ok[hard].mean())
+        out["push/success_rate_top"] = rate
+        if rate >= cfg.push_success_gate and push.force_max < cfg.push_force_max:
+          push.force_max = min(cfg.push_force_max, push.force_max + cfg.push_force_step)
+        self.push_stats = {"success": [], "force": []}
+    out["push/force_max"] = push.force_max
+    out["push/share_target"] = push.share
+    return out
+
   # --- normalization --------------------------------------------------------
   @torch.no_grad()
   def fit_normalizers(self, samples: int = 32768) -> None:
     st = self.replay.sample_starts(samples, O.HISTORY)
     clip, frame = st["clip"].long(), st["frame"].long()
-    ref_now, fut = reference_window(self.lib, clip, frame, self.cfg.reference_offsets)
+    p = st.get("push")
+    hold = None if p is None else P.col(p, "push") > 0.5
+    ref_now, fut = reference_window(self.lib, clip, frame, self.cfg.reference_offsets, hold)
+    if p is not None:
+      ref_now, fut = P.held_reference(ref_now, p), P.held_reference(fut, p)
     j = self.joints
     enc = O.encoder_features(self.kin_torso, st["state"], ref_now, fut, j)
     self.tracker.encoder_norm.fit(enc)
@@ -510,8 +637,12 @@ class Stage1Trainer:
     ctx_n = normalize_context(st["context"])
     prev = hist[:, -1, j.prev_action]
     rem = self.remaining(self.lib, clip, frame)
-    cf = self.critic_features(st["state"], prev, ctx_n, rem, ref_now, enc)
+    push_feat = None if p is None else self.push_features(p, st["state"])
+    cf = self.critic_features(st["state"], prev, ctx_n, rem, ref_now, enc, push_feat)
     self.critic.norm.fit(cf)
+    if self.push_inputs:  # push features are hand-scaled; most fill samples have none
+      cn = self.critic.norm
+      cn.mean[-P.CRITIC_DIM :], cn.std[-P.CRITIC_DIM :] = 0.0, 1.0
     cn = self.critic.norm
     a, b = j.local_dim, j.local_dim + self.ctx_dim + j.num
     cn.mean[a:b], cn.std[a:b] = 0.0, 1.0
@@ -526,8 +657,11 @@ class Stage1Trainer:
     pj = self.joints
     state_loss, preds = 0.0, []
     for j in range(length):
+      p = w["push"][:, j] if "push" in w else None
       with self._amp():
-        inc = self.world.increment(O.local_state(s, pj), w["action"][:, j], ctx_n)
+        inc = self.world.increment(
+          O.local_state(s, pj), w["action"][:, j], self.world_context(ctx_n, p, s)
+        )
       s = SI.compose(s, inc.float(), pj, self.default_q)
       target = w["next_state"][:, j]
       err = SI.state_error(target, s, pj) / std
@@ -540,6 +674,8 @@ class Stage1Trainer:
     cfg = self.cfg
     t, e, valid = self.replay.sample_windows_fixed(cfg.model_batch_size, cfg.model_window)
     fields = ("state", "next_state", "action", "context")
+    if self.push is not None:
+      fields = (*fields, "push")
     w = self.replay.window(t, e, cfg.model_window, fields)
     state_loss, _ = self._rollout_fn(w, cfg.model_window)
     m = valid.float()
@@ -591,16 +727,21 @@ class Stage1Trainer:
     ret = torch.zeros(B, device=self.device)
     feats, rewards, dones, valids, clip_frac = [], [], [], [], []
     step = self._step_fn
+    p = st.get("push")
+    hold = None if p is None else P.col(p, "push") > 0.5
+    push_args = {} if p is None else dict(p=p)
     for t in range(H):
-      ref_now, fut = reference_window(lib, clip, frame, cfg.reference_offsets)
+      ref_now, fut = reference_window(lib, clip, frame, cfg.reference_offsets, hold)
       next_frame = torch.minimum(frame + 1, length - 1)
+      if hold is not None:  # push episodes hold their standing frame
+        next_frame = torch.where(hold, frame, next_frame)
       contact = (
         self.ref_contact[lib.offsets[clip] + next_frame]
         if getattr(self, "ref_contact", None) is not None
         else torch.zeros(B, 2, device=self.device)
       )
       noise = (2.0 * torch.rand(B, self.joints.obs_dim, device=self.device) - 1.0) * self.noise
-      feat, codes, bounded, clipped, action, s_next, r, p_fail, hist = step(
+      feat, codes, bounded, clipped, action, s_next, r, p_fail, hist, p_next = step(
         s,
         hist,
         prev,
@@ -609,16 +750,19 @@ class Stage1Trainer:
         lift,
         ref_now,
         fut,
-        lib.state(clip, frame + 1),
+        lib.state(clip, frame + 1 if hold is None else next_frame),
         contact,
         self.remaining(lib, clip, frame),
         noise,
+        **push_args,
       )
       if t == 0:
         codes0, bounded0 = codes, bounded
       feats.append(feat)
       clip_frac.append(clipped)
       end = (frame + 1 >= length - 1).float()
+      if hold is not None:
+        end = end * (~hold).float()
       d = end + (1 - end) * p_fail
       ret = ret + (gamma**t) * survival * r
       rewards.append(r.detach())
@@ -628,8 +772,13 @@ class Stage1Trainer:
       valid = valid * (1 - end)
       prev, s = action, s_next
       frame = torch.minimum(frame + 1, length - 1)
-    ref_now, fut = reference_window(lib, clip, frame, cfg.reference_offsets)
-    cf = self._terminal_fn(s, prev, ctx_n, ref_now, fut, self.remaining(lib, clip, frame))
+      if hold is not None:
+        frame, p = next_frame, p_next
+        push_args["p"] = p
+    ref_now, fut = reference_window(lib, clip, frame, cfg.reference_offsets, hold)
+    cf = self._terminal_fn(
+      s, prev, ctx_n, ref_now, fut, self.remaining(lib, clip, frame), **push_args
+    )
     feats.append(cf.detach())
     value_h = self.critic(cf)
     ret = ret + (gamma**H) * survival * value_h
@@ -761,6 +910,10 @@ class Stage1Trainer:
     sync()
     t0 = time.perf_counter()
     lr = self.set_lr()
+    if self.push is not None:
+      push_stats = self.update_push_curriculum()
+      if timed:
+        self._record(**push_stats)
     steps = cfg.steps_for_iteration(self.iteration)
     self.collect(steps, cfg.action_noise_std)
     sync()
@@ -942,6 +1095,7 @@ class Stage1Trainer:
       "mjlab_episode_length": env.env.episode_length_buf,
       "history": env.history,
       "prev_action": env.prev_action,
+      "push_state": env.pstate if env.push is not None else torch.zeros(1),
       "episode_counters": torch.stack(
         (
           env.ep_len.float(),
@@ -1127,7 +1281,9 @@ class Stage1Trainer:
       ctx_n = normalize_context(traj["context"][t0, e])
       for j in range(k):
         a = traj["action"][t0 + j, e]
-        inc = self.world.increment(O.local_state(s, self.joints), a, ctx_n)
+        inc = self.world.increment(
+          O.local_state(s, self.joints), a, self.world_context(ctx_n, None, s)
+        )
         s = SI.compose(s, inc, self.joints, self.default_q)
       true = traj["next_state"][t0 + k - 1, e]
       clip, frame = traj["clip"][t0 + k - 1, e].long(), traj["frame"][t0 + k - 1, e].long()
@@ -1190,6 +1346,7 @@ class Stage1Trainer:
       "normalizers_fitted": self.normalizers_fitted,
       "probe_rng": self.probe_rng.get_state() if hasattr(self, "probe_rng") else None,
       "optim_rng": getattr(self, "optim_rng", {}),
+      "push_force_max": self.push.force_max if self.push is not None else None,
     }
 
   def load_init(self, state: dict) -> None:
@@ -1245,6 +1402,8 @@ class Stage1Trainer:
       self.ema_updates = state["ema_updates"]
     self.lr_decay_at = state.get("lr_decay_at")
     self.optim_rng = state.get("optim_rng", {})
+    if self.push is not None and state.get("push_force_max") is not None:
+      self.push.force_max = state["push_force_max"]
     if state.get("probe_rng") is not None:
       self.probe_rng.set_state(state["probe_rng"].cpu())
     self.world.load_state_dict(state["world"])

@@ -32,6 +32,7 @@ def main() -> None:
   config_path = args.run_dir / "config.json"
   if config_path.exists():  # resume: the stored configuration is authoritative
     stored = json.loads(config_path.read_text())
+    stored.setdefault("push_share", 0.0)  # runs from before push episodes trained without
     for key in ("actor_betas", "example_clips", "reference_offsets", "fixed_joints"):
       if key in stored:
         stored[key] = tuple(stored[key])

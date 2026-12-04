@@ -39,10 +39,14 @@ class Replay:
     context_dim: int = 113,
     action_dim: int = 27,
     obs_dim: int = O.OBS_DIM,
+    extra: dict[str, int] | None = None,
   ):
-    """``action_dim`` and ``obs_dim`` are the policy widths (smaller without fixed joints)."""
+    """``action_dim`` and ``obs_dim`` are the policy widths (smaller without fixed joints).
+    ``extra`` adds float fields, such as the push event state, that
+    imagination starts return next to the state."""
     self.capacity, self.num_envs, self.device = capacity, num_envs, device
-    dims = FIELDS | {"context": context_dim, "action": action_dim, "obs": obs_dim}
+    self.extra = tuple(extra or ())
+    dims = FIELDS | {"context": context_dim, "action": action_dim, "obs": obs_dim} | (extra or {})
     self.data = {k: torch.zeros(capacity, num_envs, d, device=device) for k, d in dims.items()}
     for k in INDEX_FIELDS:
       self.data[k] = torch.zeros(capacity, num_envs, dtype=torch.int32, device=device)
@@ -118,7 +122,7 @@ class Replay:
     lo = (self.count_t - self.capacity).clamp_min(0) + history - 1
     t = self._uniform(lo, self.count_t, batch)
     e = torch.randint(0, self.num_envs, (batch,), device=self.device)
-    out = {k: self._gather(k, t, e) for k in ("state", "context", "clip", "frame")}
+    out = {k: self._gather(k, t, e) for k in ("state", "context", "clip", "frame", *self.extra)}
     back = torch.arange(history - 1, -1, -1, device=self.device)  # oldest first
     ep_step = self._gather("ep_step", t, e).long()
     offset = torch.minimum(back[None], ep_step[:, None])
@@ -126,12 +130,16 @@ class Replay:
     return out
 
   def state_dict(self) -> dict:
+    """Host copies of the stored steps, oldest first. The rotation runs on the
+    host: on the device it would copy the whole buffer (about 6 GB at 4096
+    envs), and the caching allocator would keep that block reserved, leaving
+    MuJoCo Warp's CUDA graph launches out of memory."""
     n = self.size
-    if self.count <= self.capacity:
-      data = {k: v[:n] for k, v in self.data.items()}
-    else:  # rotate so that index 0 is the oldest slot
-      s = self.count % self.capacity
-      data = {k: torch.cat((v[s:], v[:s])) for k, v in self.data.items()}
+    s = self.count % self.capacity if self.count > self.capacity else 0
+    data = {}
+    for k, v in self.data.items():
+      host = v[:n].cpu()
+      data[k] = torch.cat((host[s:], host[:s])) if s else host  # index 0 is the oldest slot
     return {"count": self.count, "capacity": self.capacity, "data": data}
 
   def load_state_dict(self, state: dict) -> None:
