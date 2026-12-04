@@ -1621,3 +1621,19 @@ prior training and CoLA downstream tasks.
 | Expanded Stage 1b domains | Parametric sneakers (`shoe_probability = 0.5–0.75`), foot contact compliance (`geom_solref ∈ [0.02, 0.08]` s), actuator `dof_frictionloss`/`dof_damping` `[0.5, 2.0]×`, per-episode action delay (`0–2` ticks), and mid-episode XY velocity pushes (`0.6 m/s`) | Adaptation (ablated progressively D0 → D3) |
 
 Defaults in `Stage1Cfg` keep existing Stage 1 behavior unchanged (`adapter_type = ""`, `nominal_physics = false`, `shoe_solref = false`, `actuator_friction = false`, `action_delay_max = 0`, `push_vel_max = 0`). Checkpoints save through private Hugging Face storage (`dollhouserobotics/dollhouse-g1-25dof-world-adapter`, lean `resume_noreplay.pt` per `saving-training-artifacts`) alongside local Miniverse runs.
+
+### Rocker-sole shoe ranges (experiment, 2026-12-04)
+
+`Stage1Cfg.shoe_ranges` overrides `shoes.RANGES` per key for training shoes. The default `{}`
+keeps the ranges above. Negative `toe_m` shortens the flat sole ahead of the ankle, as a proxy
+for rocker and toe-spring sneakers. Context normalization keeps the `shoes.RANGES` bounds, so
+overridden values extrapolate in `shoe_context`.
+
+This is our adaptation, not a SHOES paper or public-code setting. It comes from the g1-2 sneaker
+stutter of 2026-12-04: the foot rolled over its front edge while the champion held 13–19 Nm of
+ankle torque. Native sim with toe −20 mm and drop 10–16 mm reproduces that behaviour.
+
+The deployment candidate `p5-ft-rocker45` fine-tunes the Stage 1b champion with
+`shoe_ranges = {toe_m: [−0.045, 0.04], drop_m: [0, 0.020]}`. Results are in
+`docs/world-adapter-shoe-ablations.md` (Phase 5). The range is not yet an accepted default: that
+needs owner acceptance after the robot test.

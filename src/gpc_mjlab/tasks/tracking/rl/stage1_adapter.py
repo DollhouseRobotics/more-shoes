@@ -534,6 +534,19 @@ class Stage1AdapterTrainer(Stage1Trainer):
       out["opt_world_id"] = self.opt_world_id.state_dict()
     return out
 
+  def load_init(self, state: dict) -> None:
+    """Fine-tune start from a Stage 1b resumable state: the base ``load_init``
+    plus the identification world model ``W_id`` and its optimizer, so the
+    history encoder keeps the dynamics latent it was trained against."""
+    super().load_init(state)
+    if "world_id" in state:
+      self.world_id.load_state_dict(state["world_id"])
+    if self.rma_head is not None and "rma_head" in state:
+      self.rma_head.load_state_dict(state["rma_head"])
+    if self.opt_world_id is not None and "opt_world_id" in state:
+      self.opt_world_id.load_state_dict(state["opt_world_id"])
+    self.tracker.base.eval().requires_grad_(False)
+
   def load_resumable(self, state: dict) -> None:
     if "world_id" in state:
       self.world_id.load_state_dict(state["world_id"])

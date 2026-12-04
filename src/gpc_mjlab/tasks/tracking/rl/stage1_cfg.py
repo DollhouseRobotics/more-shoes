@@ -60,6 +60,10 @@ class Stage1Cfg:
   shoe_probability: float = 0.0  # training resets wearing random shoes (events.py)
   shoe_context: bool = False  # append shoe parameters to world-model and critic context
   shoe_solref: bool = False  # randomize foot contact time constant [0.02, 0.08] s on shod resets
+  # Per-key [lo, hi] overrides of shoes.RANGES for training shoes, e.g. {"toe_m": [-0.045, 0.04]}.
+  # Negative toe_m shortens the flat sole ahead of the ankle (rocker / toe-spring proxy).
+  # Context normalization keeps shoes.RANGES bounds, so overridden values extrapolate.
+  shoe_ranges: dict = field(default_factory=dict)
   actuator_friction: bool = False  # randomize joint dof_frictionloss and dof_damping [0.5, 2.0]x
   action_delay_max: int = 0  # per-episode uniform action latency in [0, action_delay_max] ticks
   push_interval_s: float = 0.0  # mean seconds between random XY pelvis velocity kicks (0 = off)

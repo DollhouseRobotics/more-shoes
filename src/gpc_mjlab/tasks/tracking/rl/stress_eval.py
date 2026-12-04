@@ -53,6 +53,12 @@ def default_stress_conditions() -> list[StressCondition]:
   soft06 = Shoe("solref_0.06s", solref_timeconst=0.06)
   soft10 = Shoe("solref_0.10s", solref_timeconst=0.10)
   compound_shoe = Shoe("compound_shoe", 0.035, 0.012, 0.030, 0.015, 0.012, 0.45, 0.85, 0.060)
+  # Shortened-forefoot (rocker / toe-spring proxy) sneakers. ``rocker_t20_d16`` matches the
+  # g1-2 sneaker logs of 2026-12-04 in native sim (steady ankle target/torque and stepping
+  # bursts); see docs/world-adapter-shoe-ablations.md.
+  rocker_t20_d16 = Shoe("rocker_t20_d16", 0.030, 0.016, -0.020, 0.010, 0.010, 0.40, 1.0, 0.030)
+  rocker_t20_d10 = Shoe("rocker_t20_d10", 0.030, 0.010, -0.020, 0.010, 0.010, 0.40, 1.0, 0.030)
+  rocker_t45_d10 = Shoe("rocker_t45_d10", 0.030, 0.010, -0.045, 0.010, 0.010, 0.40, 1.0, 0.030)
   return [
     StressCondition("bare"),
     StressCondition("light_sneaker", shoe=light),
@@ -80,6 +86,9 @@ def default_stress_conditions() -> list[StressCondition]:
       push_step=100,
       push_vel_xy=(0.6, 0.0),
     ),
+    StressCondition("rocker_t20_d10_delay1", shoe=rocker_t20_d10, action_delay=1),
+    StressCondition("rocker_t20_d16_delay1_hw", shoe=rocker_t20_d16, action_delay=1),
+    StressCondition("rocker_t45_d10_delay1_ood", shoe=rocker_t45_d10, action_delay=1),
   ]
 
 

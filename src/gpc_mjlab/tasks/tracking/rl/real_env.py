@@ -147,6 +147,7 @@ class RealEnv:
     shoe_context: bool = False,
     shoe_probability: float = 0.0,
     shoe_solref: bool = False,
+    shoe_ranges: dict | None = None,
     actuator_friction: bool = False,
     action_delay_max: int = 0,
     push_interval_s: float = 0.0,
@@ -182,6 +183,7 @@ class RealEnv:
       reset_perturbation=reset_perturbation,
       shoe_probability=shoe_probability,
       shoe_solref=shoe_solref,
+      shoe_ranges=shoe_ranges,
       actuator_friction=actuator_friction,
     )
     self.nominal_physics = nominal_physics

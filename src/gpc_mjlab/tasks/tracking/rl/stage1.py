@@ -170,6 +170,7 @@ class Stage1Trainer:
     env_extra = dict(
       shoe_context=cfg.shoe_context,
       shoe_solref=cfg.shoe_solref,
+      shoe_ranges=cfg.shoe_ranges,
       actuator_friction=cfg.actuator_friction,
       action_delay_max=cfg.action_delay_max,
       lift_encoder_ref=cfg.lift_encoder_ref,

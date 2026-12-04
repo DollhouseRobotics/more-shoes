@@ -43,6 +43,7 @@ def make_tracking_env_cfg(
   shoe_probability: float = 0.0,
   shoe_solref: bool = False,
   actuator_friction: bool = False,
+  shoe_ranges: dict | None = None,
 ) -> ManagerBasedRlEnvCfg:
   return ManagerBasedRlEnvCfg(
     scene=SceneCfg(terrain=TerrainEntityCfg(terrain_type="plane"), num_envs=num_envs),
@@ -67,6 +68,7 @@ def make_tracking_env_cfg(
           "nominal": nominal_physics,
           "shoe_probability": shoe_probability,
           "shoe_solref": shoe_solref,
+          "shoe_ranges": dict(shoe_ranges or {}),
           "actuator_friction": actuator_friction,
         },
       ),

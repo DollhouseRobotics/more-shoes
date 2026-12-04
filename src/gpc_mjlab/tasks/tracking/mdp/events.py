@@ -16,7 +16,8 @@ reset. All parameters stay fixed within an episode:
 Optional shoes (``shoe_probability`` > 0, our adaptation for shoe-adaptive
 tracking): with that probability per reset both feet wear one parametric shoe
 pair from ``shoes.py``, with sole, drop, toe, heel, width and mass drawn
-uniformly from ``shoes.RANGES``; otherwise the feet stay bare. Friction keeps
+uniformly from ``shoes.RANGES`` (per-key ``shoe_ranges`` overrides, e.g. a
+negative ``toe_m`` for a shortened rocker-like sole); otherwise the feet stay bare. Friction keeps
 the foot-friction draw above and the contact time constant stays nominal.
 The realized shoe parameters (zeros when bare) are kept in ``shoe``; trainers
 that opt in append them to the context (``SHOE_DIM`` entries).
@@ -229,6 +230,13 @@ class PhysicsRandomization:
     self.nominal = bool(cfg.params.get("nominal", False))
     self.shoe_probability = float(cfg.params.get("shoe_probability", 0.0))
     self.shoe_solref = bool(cfg.params.get("shoe_solref", False))
+    ranges = SH.RANGES | {k: tuple(v) for k, v in cfg.params.get("shoe_ranges", {}).items()}
+    unknown = set(ranges) - set(SH.RANGES)
+    if unknown:
+      raise ValueError(f"unknown shoe_ranges keys {sorted(unknown)}")
+    self.shoe_lo, self.shoe_hi = (
+      torch.tensor([ranges[k][i] for k in SHOE_KEYS], device=env.device) for i in (0, 1)
+    )
     self.actuator_friction = bool(cfg.params.get("actuator_friction", False))
     self.shoe = torch.zeros(env.num_envs, SHOE_DIM, device=env.device)
     self.shoe_solref_delta = torch.zeros(env.num_envs, 1, device=env.device)
@@ -378,6 +386,7 @@ class PhysicsRandomization:
     nominal: bool = False,
     shoe_probability: float = 0.0,
     shoe_solref: bool = False,
+    shoe_ranges: dict | None = None,
     actuator_friction: bool = False,
   ) -> None:
     if not self._resolved:
@@ -429,9 +438,7 @@ class PhysicsRandomization:
     self.robot.data.encoder_bias[env_ids] = bias_tree
     if self.shoe_probability > 0:
       shod = torch.rand(n, 1, device=env.device) < self.shoe_probability
-      lo, hi = (
-        torch.tensor([SH.RANGES[k][i] for k in SHOE_KEYS], device=env.device) for i in (0, 1)
-      )
+      lo, hi = self.shoe_lo, self.shoe_hi
       shoe = (lo + torch.rand(n, SHOE_DIM, device=env.device) * (hi - lo)) * shod
       self.shoe[env_ids] = shoe
       self.lift[env_ids] = shoe_lift(torch.cat((ctx, shoe), -1))[:, 0]
