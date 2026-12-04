@@ -25,6 +25,7 @@ import numpy as np
 import torch
 
 from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
+from gpc_mjlab.rl.adapter import tracker_history_len
 from gpc_mjlab.rl.networks import Tracker
 from gpc_mjlab.tasks.tracking.mdp import kinematics as K
 from gpc_mjlab.tasks.tracking.mdp import observations as O
@@ -54,10 +55,16 @@ def rollouts(
   weights: P.PushWeights,
   push_start_s: float = 0.6,
   seconds: float = 3.5,
+  lift: float = 0.0,
+  action_delay: int = 0,
 ) -> list[dict]:
   """Each case: clip, frame (held standing frame), force (N), direction
   (degrees from the heading) and duration_s. Returns per case the metrics and
-  the per-step arrays needed for rendering."""
+  the per-step arrays needed for rendering. ``tracker`` is a Stage 1 Tracker or
+  a Stage 1b AdaptedTracker. ``lift`` is the shoe's ankle raise on a shod
+  ``model``: the robot starts that much higher and the sole probes of foot
+  contact, touchdowns and slide are lowered by it, as in training.
+  ``action_delay`` holds each action for that many policy steps."""
   names = G1.ACTION_JOINT_NAMES
   jq = [int(model.jnt_qposadr[model.joint(n).id]) for n in names]
   jv = [int(model.jnt_dofadr[model.joint(n).id]) for n in names]
@@ -65,6 +72,7 @@ def rollouts(
   torso = model.body("torso_link").id
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
+  hlen = tracker_history_len(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   n = len(cases)
   clip = torch.tensor([c["clip"] for c in cases])
@@ -75,6 +83,7 @@ def rollouts(
   datas = [mujoco.MjData(model) for _ in range(n)]
   for d, r in zip(datas, ref, strict=True):
     d.qpos[0:7] = r[0:7].numpy()
+    d.qpos[2] += lift
     d.qpos[jq] = r[13:40].numpy()
     mujoco.mj_forward(model, d)
 
@@ -88,24 +97,27 @@ def rollouts(
   t0 = torch.full((n,), round(push_start_s * POLICY_HZ))
   t1 = t0 + torch.tensor([round(c.get("duration_s", 0.2) * POLICY_HZ) for c in cases])
   s = state()
-  stance = P.foot_lowest(kin(s)) < P.CONTACT_M
+  lifts = torch.full((n,), float(lift))
+  stance = P.foot_lowest(kin(s), lifts) < P.CONTACT_M
   p = P.scheduled_state(mag[:, None] * torch.stack((ang.cos(), ang.sin()), -1), t0, t1, stance)
   steps = round(seconds * POLICY_HZ)
   offs = torch.tensor(O.validate_reference_offsets(reference_offsets))
   j = tracker.joints or O.PolicyJoints()
   prev, hist = torch.zeros(n, j.num), None
+  queue = [torch.zeros(n, j.num) for _ in range(action_delay + 1)]
   rec = {k: [] for k in ("state", "force", "pstate", "fallen", "low", "window")}
   rec["state"].append(s)
   rec["pstate"].append(p)
   for _ in range(steps):
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
-    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+    hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     ref_now = P.held_reference(ref, p)
     fut = P.held_reference(ref[:, None].expand(-1, len(offs), -1), p)
     a = tracker(O.encoder_features(kin_torso, s, ref_now, fut, j), hist).clamp(
       -action_clip, action_clip
     )
-    target = default_q + scale * j.expand(a)
+    queue = [a, *queue[:-1]]
+    target = default_q + scale * j.expand(queue[action_delay])
     force = P.force_world(p)
     for w, d in enumerate(datas):
       d.ctrl[act] = target[w].numpy()
@@ -114,12 +126,12 @@ def rollouts(
         mujoco.mj_step(model, d)
     s1 = state()
     bodies = kin(s1)
-    p, terms = P.advance(p, s1, bodies, ref, weights)
+    p, terms = P.advance(p, s1, bodies, ref, weights, lifts)
     rec["state"].append(s1)
     rec["force"].append(force)
     rec["pstate"].append(p)
     rec["fallen"].append(fallen(s1, bodies))
-    rec["low"].append(P.foot_lowest(bodies))
+    rec["low"].append(P.foot_lowest(bodies, lifts))
     rec["window"].append(terms["window"] > 0.5)
     prev, s = a, s1
   arr = {k: torch.stack(v, 1).numpy() for k, v in rec.items()}

@@ -12,6 +12,9 @@ Example:
     --render-directions backward left
   One pose, eight rollouts per force and direction (repeat 0 is rendered):
     ... --pose Idle_001:120 --repeats 8 --jitter-deg 15
+  Stage 1b AdaptedTracker checkpoints load too. ``--shoe NAME`` puts a named
+  evaluation or profile-gauntlet shoe on the robot, and ``--action-delay 1``
+  holds actions one policy step as on hardware.
 """
 
 from __future__ import annotations
@@ -22,14 +25,20 @@ from pathlib import Path
 
 import torch
 
-from gpc_mjlab.rl.networks import Tracker, tracker_weights
+from gpc_mjlab.asset_zoo.robots.dollhouse_g1 import shoes as SH
+from gpc_mjlab.rl.adapter import build_tracker_from_state
 from gpc_mjlab.scripts.evaluate_contact_quality import embodiment, floor_model
-from gpc_mjlab.tasks.tracking.mdp import observations as O
 from gpc_mjlab.tasks.tracking.mdp import push as P
 from gpc_mjlab.tasks.tracking.mdp.motion_library import MotionLibrary
 from gpc_mjlab.tasks.tracking.rl import push_eval as PE
 from gpc_mjlab.tasks.tracking.rl.stage1 import build_kinematics
 from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
+from gpc_mjlab.tasks.tracking.rl.stress_eval import StressCondition, compile_stress_model
+
+
+def named_shoes() -> dict[str, SH.Shoe]:
+  shoes = [*SH.evaluation_shoes(), *SH.held_out_shoes(), *SH.profile_gauntlet_shoes()]
+  return {s.name: s for s in shoes}
 
 
 def standing_cases(lib: MotionLibrary, count: int, seed: int) -> list[tuple[int, int]]:
@@ -68,6 +77,8 @@ def main() -> None:
   p.add_argument("--width", type=int, default=640)
   p.add_argument("--height", type=int, default=720)
   p.add_argument("--threads", type=int, default=8)
+  p.add_argument("--shoe", help="named evaluation, held-out or profile shoe; bare if unset")
+  p.add_argument("--action-delay", type=int, default=0, help="policy steps of action delay")
   args = p.parse_args()
   torch.set_num_threads(args.threads)
   args.out.mkdir(parents=True, exist_ok=True)
@@ -112,10 +123,19 @@ def main() -> None:
     for d in args.directions
     for r in range(args.repeats)
   ]
-  model = floor_model(embodiment(args.out))
+  shoe = named_shoes()[args.shoe] if args.shoe else None
+  if shoe is None:
+    model, lift = floor_model(embodiment(args.out)), 0.0
+  else:
+    cond = StressCondition(f"push_{shoe.name}", shoe=shoe)
+    model, lift = compile_stress_model(embodiment(args.out), cond), shoe.ankle_raise_m
   results, report = (
     {},
-    {"poses": [dict(clip=n, frame=f) for n, (_, f) in zip(names, poses, strict=True)]},
+    {
+      "poses": [dict(clip=n, frame=f) for n, (_, f) in zip(names, poses, strict=True)],
+      "shoe": None if shoe is None else dict(name=shoe.name, ankle_raise_m=lift),
+      "action_delay": args.action_delay,
+    },
   )
   for spec in args.checkpoint:
     label, path = spec.split("=", 1)
@@ -123,9 +143,7 @@ def main() -> None:
     cfg = Stage1Cfg(
       **{k: v for k, v in state["cfg"].items() if k in Stage1Cfg.__dataclass_fields__}
     )
-    j = O.PolicyJoints.from_stage1(state["cfg"])
-    tracker = Tracker(j.encoder_dim, j.history_dim, j.num, joints=j)
-    tracker.load_state_dict(tracker_weights(state))
+    tracker = build_tracker_from_state(state)
     rows = PE.rollouts(
       model,
       lib,
@@ -136,6 +154,8 @@ def main() -> None:
       cfg.action_clip,
       tuple(cfg.reference_offsets),
       Stage1Cfg().push_weights(),
+      lift=lift,
+      action_delay=args.action_delay,
     )
     results[label] = rows
     with (args.out / f"{label}_rollouts.jsonl").open("w") as f:
@@ -145,6 +165,7 @@ def main() -> None:
       checkpoint=path,
       iteration=state.get("iteration"),
       push_share=cfg.push_share,
+      adapter_type=cfg.adapter_type,
       summary=PE.summarize(rows),
     )
     print(
