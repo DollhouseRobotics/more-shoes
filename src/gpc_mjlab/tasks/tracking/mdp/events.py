@@ -155,10 +155,12 @@ def normalize_context(
   return (2 * context - lo - hi) / (hi - lo)
 
 
-def shoe_lift(context: torch.Tensor) -> torch.Tensor:
+def shoe_lift(context: torch.Tensor, shoe_context: bool) -> torch.Tensor:
   """Ankle raise (..., 1) of the shoe standing flat (``Shoe.ankle_raise_m``);
-  zero for a bare foot or a context without shoe parameters."""
-  if context.shape[-1] < CONTEXT_DIM + SHOE_DIM:
+  zero for a bare foot or a context without shoe parameters. ``shoe_context``
+  says whether the shoe columns follow ``CONTEXT_DIM``: the context width alone
+  cannot tell, since actuator-friction and delay columns can follow instead."""
+  if not shoe_context:
     return torch.zeros_like(context[..., :1])
   s = context[..., CONTEXT_DIM : CONTEXT_DIM + SHOE_DIM]
   sole, drop, toe, heel = s[..., 0:1], s[..., 1:2], s[..., 2:3], s[..., 3:4]
@@ -483,7 +485,7 @@ class PhysicsRandomization:
       lo, hi = self.shoe_lo, self.shoe_hi
       shoe = (lo + torch.rand(n, len(lo), device=env.device) * (hi - lo)) * shod
       self.shoe[env_ids] = shoe
-      self.lift[env_ids] = shoe_lift(torch.cat((ctx, shoe), -1))[:, 0]
+      self.lift[env_ids] = shoe_lift(torch.cat((ctx, shoe), -1), True)[:, 0]
       self._write_shoes(env_ids, shoe)
       if self.shoe_solref:
         sr_lo, sr_hi = SHOE_SOLREF_RANGE

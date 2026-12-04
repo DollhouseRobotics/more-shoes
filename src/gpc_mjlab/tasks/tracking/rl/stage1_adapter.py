@@ -228,7 +228,7 @@ class Stage1AdapterTrainer(Stage1Trainer):
     prev = hist[:, -1, j.prev_action]
     rem = self.remaining(self.lib, clip, frame)
     if cfg.lift_encoder_ref and cfg.shoe_context:
-      lift = shoe_lift(st["context"])
+      lift = shoe_lift(st["context"], True)
       enc = O.encoder_features(
         self.kin_torso, st["state"], lift_reference(ref_now, lift), lift_reference(fut, lift), j
       )
@@ -443,7 +443,7 @@ class Stage1AdapterTrainer(Stage1Trainer):
     st = self.replay.sample_starts(B, self.history_len, action_delay_max=cfg.action_delay_max)
     s, hist = st["state"], st["history"]
     ctx = st["context"]
-    ctx_n, bias, lift = self.norm_ctx(ctx), ctx[:, 5 : 5 + NA], shoe_lift(ctx)
+    ctx_n, bias, lift = self.norm_ctx(ctx), ctx[:, 5 : 5 + NA], shoe_lift(ctx, cfg.shoe_context)
     action_queue = st.get("action_queue") if cfg.wm_mode != "unified" else None
     delay = ctx[:, -1].round().long() if cfg.action_delay_max > 0 else None
     clip, frame = st["clip"].long(), st["frame"].long()

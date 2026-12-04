@@ -790,7 +790,7 @@ class Stage1Trainer:
     st = self.replay.sample_starts(B, O.HISTORY, action_delay_max=cfg.action_delay_max)
     s, hist = st["state"], st["history"]
     ctx = st["context"]
-    ctx_n, bias, lift = self.norm_ctx(ctx), ctx[:, 5 : 5 + NA], shoe_lift(ctx)
+    ctx_n, bias, lift = self.norm_ctx(ctx), ctx[:, 5 : 5 + NA], shoe_lift(ctx, cfg.shoe_context)
     action_queue = st.get("action_queue")
     delay = ctx[:, -1].round().long() if cfg.action_delay_max > 0 else None
     clip, frame = st["clip"].long(), st["frame"].long()
@@ -1374,7 +1374,8 @@ class Stage1Trainer:
       true = traj["next_state"][t0 + k - 1, e]
       clip, frame = traj["clip"][t0 + k - 1, e].long(), traj["frame"][t0 + k - 1, e].long()
       ref = lift_reference(
-        self.eval_lib.state(clip, frame + 1), shoe_lift(traj["context"][t0 + k - 1, e])
+        self.eval_lib.state(clip, frame + 1),
+        shoe_lift(traj["context"][t0 + k - 1, e], self.cfg.shoe_context),
       )
       a, prev = traj["action"][t0 + k - 1, e], traj["prev_action"][t0 + k - 1, e]
       r_pred = R.tracking_reward(
