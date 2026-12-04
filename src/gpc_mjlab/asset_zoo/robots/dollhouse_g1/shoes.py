@@ -262,6 +262,14 @@ def evaluation_shoes(random_count: int = 12, seed: int = 0) -> list[Shoe]:
   return [bare, *sweeps, *named, *random_shoes(random_count, seed)]
 
 
+def named_shoes() -> dict[str, Shoe]:
+  """Evaluation, held-out and profile-gauntlet shoes by name."""
+  shoes = [*evaluation_shoes(), *held_out_shoes(), *profile_gauntlet_shoes()]
+  out = {s.name: s for s in shoes}
+  assert len(out) == len(shoes), "shoe names must be unique"
+  return out
+
+
 def _shoe_capsule(fromto: np.ndarray, shoe: Shoe) -> np.ndarray:
   p = np.asarray(fromto, dtype=np.float64).reshape(2, 3).copy()
   if abs(p[1, 0] - p[0, 0]) > 0.1:  # heel-to-toe capsule

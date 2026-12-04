@@ -155,11 +155,10 @@ def evaluate(args) -> None:
   xml = embodiment(args.out)
   ankle_raise_m = 0.0
   if args.shoe and args.shoe != "bare":
-    from gpc_mjlab.asset_zoo.robots.dollhouse_g1.shoes import evaluation_shoes, held_out_shoes
+    from gpc_mjlab.asset_zoo.robots.dollhouse_g1.shoes import named_shoes
     from gpc_mjlab.tasks.tracking.rl.shoe_eval import shoe_xml
 
-    all_shoes = {s.name: s for s in evaluation_shoes() + held_out_shoes()}
-    shoe = all_shoes[args.shoe]
+    shoe = named_shoes()[args.shoe]
     xml = shoe_xml(xml, shoe, args.out / "embodiment" / f"{shoe.name}.xml")
     ankle_raise_m = shoe.ankle_raise_m
   names = sorted({w[0] for w in todo})
@@ -360,7 +359,7 @@ def main() -> None:
   p.add_argument("--checkpoint", type=Path, required=True)
   p.add_argument("--out", type=Path, required=True)
   p.add_argument("--clips", nargs="*", default=[], help="regexes on clip names")
-  p.add_argument("--shoe", default="bare", help="shoe name from shoes.py (default bare)")
+  p.add_argument("--shoe", default="bare", help="named shoe from shoes.named_shoes (default bare)")
   p.add_argument("--seconds", type=float, default=10.0)
   p.add_argument("--limit", type=int, default=0)
   p.add_argument("--workers", type=int, default=1)

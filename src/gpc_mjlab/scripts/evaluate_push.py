@@ -36,11 +36,6 @@ from gpc_mjlab.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from gpc_mjlab.tasks.tracking.rl.stress_eval import StressCondition, compile_stress_model
 
 
-def named_shoes() -> dict[str, SH.Shoe]:
-  shoes = [*SH.evaluation_shoes(), *SH.held_out_shoes(), *SH.profile_gauntlet_shoes()]
-  return {s.name: s for s in shoes}
-
-
 def standing_cases(lib: MotionLibrary, count: int, seed: int) -> list[tuple[int, int]]:
   """``count`` standing frames from distinct clips, fixed by ``seed``."""
   frames = P.standing_frames(lib, lib.contacts)
@@ -123,7 +118,7 @@ def main() -> None:
     for d in args.directions
     for r in range(args.repeats)
   ]
-  shoe = named_shoes()[args.shoe] if args.shoe else None
+  shoe = SH.named_shoes()[args.shoe] if args.shoe else None
   if shoe is None:
     model, lift = floor_model(embodiment(args.out)), 0.0
   else:
