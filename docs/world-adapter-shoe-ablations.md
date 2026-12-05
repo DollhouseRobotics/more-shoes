@@ -307,3 +307,312 @@ Miniverse:
 - rocker45 tracks 97.9% on `solref_0.10s_ood`, against 100% for the champion.
 - Shoes with an extended toe drift about 4–5 cm more with the new graphs than with the champion
   (ONNX closed loop).
+
+## Phase 6: profile shoes and push-recovery ablations (2026-12-04/05)
+
+Requests (owner, 2026-12-04):
+
+- Cover the shoe shapes the flat sole cannot represent, using published shoe data rather than
+  measured pairs. The robot wears child US 4Y–5Y sneakers (the 2026-12-04 test used size 4).
+- Merge main's push-recovery episodes (`4d5ff76`) into this branch.
+- Train these checkpoints for sim and robot ablations:
+  - a fresh one with the new shoe domains and pushes;
+  - two with pushes but no shoe randomization, one with the AnyAdapter and one without it, as
+    main is now.
+
+The profile-shoe geometry, ranges and sources are in the spec ("Shoe profile randomization").
+
+### Code (branch `t3/world-adapter-shoe-ablations`, local commits)
+
+| Commit | Change |
+| --- | --- |
+| `d817510` | Merge `origin/main` at `4d5ff76` (push-recovery episodes). Add profile shoes: `shoe_profile`, `PROFILE_RANGES`, `profile_gauntlet_shoes`, the 10-value shoe context and `init_from` column insertion |
+| `647c50e` | Profile-shoe context bounds include the solref entry |
+| `7dfedba` | `gpc-evaluate-push` handles Stage 1b adapters (`build_tracker_from_state`, history length), `--shoe` and `--action-delay` |
+| `5d61bc1` | `shoes.named_shoes()`: profile-gauntlet shoes in `gpc-evaluate-contact-quality --shoe` and `gpc-evaluate-push --shoe` |
+| `3cb01fa` | Fix `shoe_lift`, which found the shoe columns by context width (details below) |
+
+The `shoe_lift` bug: a shoe-less adapter context (actuator-friction and delay columns after
+`CONTEXT_DIM`) was read as a 0.9–2.9 m shoe lift. This broke push-episode imagination in
+`p6-push-adapter`. The caller now says whether the shoe columns are present (`shoe_context`).
+
+- Probe: the old lift on a 164-wide shoe-less context was 0.92–2.87 m; the new lift is 0.
+- The shod path is unchanged (0.030182 m for `hw_size4_fit`).
+- Of all HF run branches, only `run/p6-push-adapter` was affected.
+
+The updated `gpc-evaluate-push`, run on bare, undelayed B0, reproduces the previous
+evaluator's rows byte for byte.
+
+### Runs
+
+All runs:
+
+- use the four-dataset corpus at the pinned revisions of the earlier phases;
+- ran on Vast RTX 5090 hosts with `resume_interval=500`;
+- kept lean resumable checkpoints in the private
+  `dollhouserobotics/dollhouse-g1-25dof-world-adapter` repository.
+
+The fine-tunes keep the frozen B0 base (step 7001), as in Phase 5. Launch configs are each
+branch's `run.json`.
+
+| Run | Recipe | Steps | HF branch, last verified commit |
+| --- | --- | ---: | --- |
+| `p6-push-tracker2` | Stage 1 tracker as main trains it: B0's config, `nominal_physics=false` and main's push defaults (`push_share` 0.05→0.2 over 3k iterations, 100→250 N); no adapter, no shoes | 10000 | `run/p6-push-tracker2` `0aa1ae862f4f` |
+| `p6-push-adapter2` | Champion AnyAdapter recipe (H=40, dual world model) on frozen `p6-push-tracker2` with main's push defaults; no shoe randomization (`shoe_probability=0`, no shoe context); the other sim-to-real DR kept | 10000 | `run/p6-push-adapter2` `8a4038292ad9` |
+| `p6-push-adapter-profile` | The same plus profile shoes (`shoe_profile`, p=0.75, `EDGE_TIPS`) | 10000 | `run/p6-push-adapter-profile` `c5004a1e6c94` |
+| `p6-ft-profile` | rocker45 step 14000 +4k on profile shoes, default `tip_m`, no pushes | 18000 | `run/p6-ft-profile` `657a98e0753c` |
+| `p6-ft-profile-s2` | The same, seed 2 | 18000 | `run/p6-ft-profile-s2` `146f416f8f47` |
+| `p6-ft-mix` | rocker45 step 14000 +4k on profile shoes with `EDGE_TIPS`, no pushes | 18000 | `run/p6-ft-mix` `0ae9d4e83bcc` |
+| `p6-ft-mix-s2` | The same, seed 2 | 18000 | `run/p6-ft-mix-s2` `fb60a53e0971` |
+| `p6-ft-rocker45-ctl` | Matched control: rocker45 +4k with its own ranges, no pushes | 18000 | `run/p6-ft-rocker45-ctl` `6db5c5ce9e3f` |
+
+Abandoned runs, kept for the record:
+
+- `run/p6-push-tracker` (steps 3 and 1000): CUDA OOM in the probe tick at iteration 1000,
+  because the launch set `probe_share=0.15`. The spec keeps the probe off, and B0, the champion
+  and rocker45 all ran with 0. Relaunched as `p6-push-tracker2`.
+- `run/p6-push-adapter`: hit the `shoe_lift` bug. Imagined return was 0.03 at iteration 890,
+  against 6.2 for the fixed `p6-push-adapter2` at iteration 80.
+
+`EDGE_TIPS` (`shoe_ranges = {tip_m: [−0.045, 0.06]}`): `p6-ft-profile` and its seed replicate
+lost rocker45's robustness on the abrupt-edge hardware proxy (below). The default `tip_m` range
+(25–60 mm) has no sole that ends at the apex. The later runs widen it, so about 25% of shoes end
+at the apex and about 45% keep a rocker longer than 40 mm.
+
+### Evaluation
+
+`eval6.sh` ran on a CPU host at source revision `3cb01fa`, with PyTorch policies:
+
+- `sim_grid6.py`: the Phase 5 deployment-matched standing loop (noise, 1-tick delay, 15 s) on
+  bare feet, the hardware edge proxy `hw_edge_t20_d16` (toe −20 mm, drop 16 mm; `_s8` adds an
+  8 mm soft contact) and the six profile-gauntlet shoes. Each cell is drift in cm (burst
+  fraction).
+- `gpc-evaluate-stress` with the default conditions, including the profile shoes with a
+  1-tick delay. Each cell is noisy 10 s standing drift in cm, with tracking success when it is
+  below 1.
+- `gpc-evaluate-contact-quality`:
+  - shoes: bare, `running_sneaker` and `hw_size4_fit`;
+  - windows: clips matching jump, walk, jog, run, stand and idle (60 windows);
+  - categories: jump (17), locomotion (29) and other/basic (14).
+- `gpc-evaluate-push`: 4 standing poses × 100/150/200/250 N × 4 directions. Bare without
+  delay, and `hw_size4_fit` with a 1-tick delay. Each cell is fall rate / touchdowns / foot slide
+  in the window (m) / peak tilt (°), over 16 pushes per force.
+
+#### Push ablation arms (pushes ± AnyAdapter ± shoes)
+
+Standing gauntlet (`sim_grid6`):
+
+| Shoe | B0 | Champion | push-tracker | push-adapter | push-adapter-profile |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bare | 3.4 (0.00) | 2.4 (0.09) | 3.6 (0.09) | 3.7 (0.06) | 3.7 (0.12) |
+| `hw_edge_t20_d16` | 417.8 (1.00) | 31.4 (0.22) | 303.6 (1.00) | 368.4 (1.00) | 14.3 (0.14) |
+| `hw_edge_t20_d16_s8` | 434.8 (1.00) | 151.1 (0.67) | 349.3 (1.00) | 409.1 (1.00) | 16.8 (0.19) |
+| `hw_size4_fit` | 62.6 (0.47) | 1.3 (0.04) | 120.7 (0.95) | 111.3 (0.88) | 2.3 (0.16) |
+| `cushioned_rocker` | 91.2 (0.60) | 2.9 (0.34) | 185.6 (0.94) | 139.5 (0.87) | 2.4 (0.24) |
+| `extreme_rocker_ood` | 319.8 (1.00) | 157.5 (0.76) | 357.3 (1.00) | 411.4 (1.00) | 9.8 (0.04) |
+
+Stress harness, selected conditions:
+
+| Condition | B0 | Champion | push-tracker | push-adapter | push-adapter-profile |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `compound_sneaker` | 305.5 (track 0.917) | 2.2 | 68.4 (track 0.958) | 44.8 (track 0.979) | 2.9 |
+| `delay_2tick_ood` | 17.8 (track 0.896) | 1.9 | 196.3, falls 0.40 (track 0.729) | 3.5 | 3.2 (track 0.979) |
+| `solref_0.10s_ood` | 526.0 | 3.3 | 53.8 (track 0.979) | 30.8 (track 0.979) | 2.2 |
+| `rocker_t20_d16_delay1_hw` | 457.6 (track 0.917) | 131.0 | 241.4 (track 0.979) | 211.9 | 2.4 (track 0.979) |
+| `profile_hw_size4_fit_delay1` | 68.0 (track 0.958) | 2.2 | 94.8 | 92.9 | 2.9 (track 0.979) |
+| `push_0.6ms_sneaker` | 20.1 | 9.7 | 12.7 | 11.3 (track 0.979) | 6.4 (track 0.979) |
+
+Contact quality: every model passes every window, with no missed visible flights. Each cell is
+quality (track / contact):
+
+| Model | Shoe | Jump | Locomotion | Other/basic |
+| --- | --- | ---: | ---: | ---: |
+| push-tracker | bare | 0.823 (0.824 / 0.999) | 0.826 (0.826 / 1.000) | 0.883 |
+| push-tracker | `hw_size4_fit` | 0.773 (0.774 / 0.998) | 0.785 (0.786 / 1.000) | 0.769 |
+| push-adapter | bare | 0.816 (0.819 / 0.996) | 0.823 (0.826 / 0.997) | 0.879 |
+| push-adapter | `hw_size4_fit` | 0.776 (0.778 / 0.998) | 0.793 (0.793 / 1.000) | 0.764 |
+| push-adapter-profile | bare | 0.809 (0.811 / 0.998) | 0.812 (0.812 / 1.000) | 0.886 |
+| push-adapter-profile | `hw_size4_fit` | 0.827 (0.827 / 0.999) | 0.818 (0.818 / 1.000) | 0.873 |
+| Champion | `hw_size4_fit` | 0.822 (0.834 / 0.986) | 0.831 (0.832 / 0.999) | 0.856 |
+
+Push recovery:
+
+| Force | B0 | Champion | push-tracker | push-adapter | push-adapter-profile |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| bare 200 N | 0.00 / 3.9 / 0.56 / 17 | 0.00 / 4.1 / 0.30 / 15 | 0.00 / 2.4 / 0.13 / 10 | 0.00 / 2.3 / 0.10 / 9 | 0.00 / 2.4 / 0.11 / 10 |
+| bare 250 N | 0.31 / 5.1 / 0.74 / 38 | 0.06 / 5.2 / 0.39 / 23 | 0.00 / 2.8 / 0.16 / 11 | 0.00 / 2.5 / 0.10 / 10 | 0.00 / 2.6 / 0.13 / 11 |
+| shoe + delay 200 N | 0.12 / 4.1 / 0.72 / 20 | 0.00 / 3.9 / 0.34 / 16 | 0.12 / 4.1 / 0.26 / 22 | 0.00 / 3.2 / 0.20 / 13 | 0.00 / 2.4 / 0.13 / 12 |
+| shoe + delay 250 N | 0.44 / 4.7 / 0.75 / 41 | 0.06 / 5.0 / 0.48 / 22 | 0.06 / 4.0 / 0.30 / 17 | 0.00 / 3.3 / 0.21 / 14 | 0.00 / 2.4 / 0.12 / 13 |
+
+- Push episodes alone (`push-tracker`) give main's barefoot push recovery: at 250 N, 2.8
+  touchdowns and no falls, against 5.1 touchdowns and 31% falls for B0.
+- Without shoe randomization, both push arms fail in sneakers, as B0 did:
+  - standing in `hw_size4_fit`: 111–121 cm of drift;
+  - standing on the edge proxy: 300–370 cm;
+  - contact quality in `hw_size4_fit`: down about 0.05 in every category.
+
+  The AnyAdapter without shoes helps only with non-shoe DR: 2-tick delay, solref and
+  `compound_sneaker`.
+- `push-adapter-profile` is the only arm good under both pushes and shoes:
+  - with the shoe and delay at 250 N: 2.4 touchdowns and 0.12 m slide, against 4.9 and 0.43 m
+    for rocker45;
+  - 2–3 cm on the profile shoes;
+  - contact quality in `hw_size4_fit` at the champion's level.
+
+  It drifts 14–17 cm on the edge proxy, against rocker45's 1.5–3.2 cm.
+
+#### Shoe arms (rocker45 fine-tunes, no pushes)
+
+Standing gauntlet (`sim_grid6`):
+
+| Shoe | Champion | rocker45 | Control | ft-profile | ft-profile-s2 | mix | mix-s2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bare | 2.4 (0.09) | 2.1 (0.07) | 4.7 (0.09) | 4.8 (0.06) | 3.5 (0.06) | 2.5 (0.10) | 3.9 (0.08) |
+| `hw_edge_t20_d16` | 31.4 (0.22) | 3.2 (0.08) | 3.7 (0.10) | 21.4 (0.29) | 28.1 (0.12) | 5.2 (0.11) | 3.5 (0.06) |
+| `hw_edge_t20_d16_s8` | 151.1 (0.67) | 1.5 (0.14) | 5.8 (0.12) | 27.7 (0.33) | 48.6 (0.43) | 2.1 (0.14) | 6.4 (0.13) |
+| `flat_court` | 1.8 (0.08) | 1.1 (0.06) | 2.2 (0.07) | 3.7 (0.06) | 2.1 (0.06) | 2.0 (0.07) | 1.8 (0.06) |
+| `everyday_trainer` | 1.1 (0.05) | 2.6 (0.06) | 0.9 (0.06) | 1.8 (0.06) | 0.3 (0.05) | 1.2 (0.08) | 1.3 (0.06) |
+| `hw_size4_fit` | 1.3 (0.04) | 1.0 (0.08) | 0.4 (0.09) | 1.3 (0.05) | 1.3 (0.05) | 2.2 (0.10) | 1.9 (0.07) |
+| `soft_walker` | 1.0 (0.05) | 2.2 (0.07) | 0.9 (0.08) | 1.2 (0.05) | 1.0 (0.05) | 1.5 (0.09) | 2.1 (0.06) |
+| `cushioned_rocker` | 2.9 (0.34) | 0.6 (0.21) | 2.6 (0.20) | 4.1 (0.25) | 2.5 (0.21) | 0.9 (0.21) | 1.9 (0.18) |
+| `extreme_rocker_ood` | 157.5 (0.76) | 11.2 (0.08) | 11.9 (0.09) | 19.0 (0.13) | 29.2 (0.05) | 15.0 (0.10) | 12.8 (0.07) |
+
+Stress harness, selected conditions:
+
+| Condition | Champion | rocker45 | Control | ft-profile | ft-profile-s2 | mix | mix-s2 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `rocker_t20_d16_delay1_hw` | 131.0 | 2.2 | 2.0 | 7.3 | 8.7 | 1.8 | 1.7 |
+| `rocker_t45_d10_delay1_ood` | 389.6 | 6.4 | 4.9 | 217.9 (track 0.979) | 204.2 | 20.9 | 14.8 |
+| `profile_hw_size4_fit_delay1` | 2.2 | 2.5 | 2.4 | 2.0 | 2.0 | 1.7 | 1.6 |
+| `profile_extreme_rocker_ood_delay1` | 120.5 | 2.1 | 2.6 | 5.6 | 3.0 | 1.6 | 1.7 |
+| `solref_0.10s_ood` | 3.3 | 3.6 (track 0.979) | 2.5 | 2.6 (track 0.958) | 3.0 | 2.4 (track 0.979) | 1.9 |
+
+Contact quality in `hw_size4_fit`: every window passes, with no missed visible flights. Each cell
+is quality (track / contact):
+
+| Model | Jump | Locomotion | Other/basic | All |
+| --- | ---: | ---: | ---: | ---: |
+| rocker45 | 0.812 (0.824 / 0.986) | 0.827 (0.829 / 0.998) | 0.880 | 0.835 |
+| Control | 0.818 (0.831 / 0.984) | 0.820 (0.823 / 0.997) | 0.880 | 0.834 |
+| ft-profile | 0.831 (0.841 / 0.988) | 0.839 (0.840 / 1.000) | 0.879 | 0.846 |
+| ft-profile-s2 | 0.824 (0.837 / 0.984) | 0.842 (0.843 / 1.000) | 0.876 | 0.845 |
+| mix | 0.827 (0.840 / 0.985) | 0.833 (0.834 / 0.999) | 0.879 | 0.842 |
+| mix-s2 | 0.823 (0.837 / 0.983) | 0.826 (0.827 / 0.999) | 0.878 | 0.837 |
+
+Barefoot, every shoe arm scores 0.832–0.840 overall.
+
+Push recovery: the shoe arms are indistinguishable. With the shoe and delay at 250 N, every arm
+has 4.2–4.9 touchdowns and 0.43–0.53 m of slide, with at most one fall in 16 (control, mix-s2).
+Barefoot at 250 N: 4.7–4.8 touchdowns and no falls.
+
+- The default profile ranges (`p6-ft-profile`, both seeds) improve contact quality in sneakers
+  by about 0.01 but lose the edge-proxy fix: 21–49 cm, and 204–218 cm on
+  `rocker_t45_d10_delay1_ood`.
+- `EDGE_TIPS` restores the fix in both seeds (`p6-ft-mix`: 5.2 / 2.1 cm; seed 2: 3.5 / 6.4 cm).
+- In this gauntlet, mix is on par with rocker45 and with the matched control, not better.
+  The control (rocker45 +4k on its own ranges) keeps the fix, so the extra iterations do not
+  hurt.
+- In the stress harness, mix is a little better than rocker45 on the hardware-matched rocker
+  (1.7–1.8 against 2.2 cm) and on the profile shoes (1.6–1.7 against 2.1–2.5 cm). It is worse
+  on the out-of-range `rocker_t45_d10_delay1_ood` (15–21 against 6.4 cm).
+- Contact quality in sneakers is +0.002 to +0.007 over rocker45.
+- rocker45 stays the sneaker candidate. mix covers the profile shapes without losing the
+  edge-sole fix; it is an alternative to test on the robot, not a clear sim improvement.
+
+### Videos (Miniverse viewer renderer)
+
+Both videos replay `gpc-evaluate-push` rollouts (`push_eval.rollouts`) of the named checkpoints
+in native MuJoCo. They show three coloured robots side by side in the Miniverse viewer, rendered
+frame by frame with headless Chromium on an RTX 4090 (NVIDIA ANGLE renderer confirmed).
+
+- Badges show the evaluator's window touchdowns and planted-foot slide (rounded to 10 cm). They
+  are asserted against the evaluator's row values.
+- The rollouts carry no observation noise, unlike `sim_grid6`.
+
+**Push ablation**: tracker (`p6-push-tracker2`), adapter (`p6-push-adapter2`) and adapter+shoes
+(`p6-push-adapter-profile`). 18.9 s, 25 fps, 472 frames, sha256 `19bcef1f…`.
+
+| Segment | Tracker steps / slide | Adapter | Adapter+shoes |
+| --- | ---: | ---: | ---: |
+| Bare, backward 200 N | 2 / 0.12 m | 2 / 0.11 m | 3 / 0.09 m |
+| Bare, left 250 N | 2 / 0.11 m | 2 / 0.06 m | 3 / 0.13 m |
+| `hw_size4_fit` + 1-tick delay, backward 200 N | 3 / 0.21 m | 3 / 0.20 m | 3 / 0.16 m |
+| `hw_size4_fit` + 1-tick delay, left 200 N | 5 / 0.24 m | 2 / 0.12 m | 3 / 0.17 m |
+
+**Shoe ablation**: rocker45, profile (`p6-ft-profile`, default tips) and profile+edge
+(`p6-ft-mix`). 15.7 s, 25 fps, 392 frames, sha256 `5663de3e…`.
+
+| Segment | rocker45 steps / slide | Profile | Profile+edge |
+| --- | ---: | ---: | ---: |
+| Edge proxy + 1-tick delay, standing 5 s | 0 / 0.01 m | 0 / **0.54 m** | 0 / 0.02 m |
+| Edge proxy + 1-tick delay, backward 150 N | 3 / 0.33 m | 3 / 0.28 m | 3 / 0.26 m |
+| `hw_size4_fit` + 1-tick delay, backward 200 N | 5 / 0.26 m | 3 / 0.22 m | 5 / 0.28 m |
+
+With the matched control and mix-s2 in the same segments, those two match rocker45 and mix
+(standing slide 0.015 and 0.019 m).
+
+The videos, stills, scene configs and rollout manifests are local in `runs/p6-videos/`, and
+also in `evidence/videos/` on `run/p6-push-adapter-profile`. The dump script
+(`dump_push_video.py`) is kept with them.
+
+### Miniverse
+
+Every run is a local Miniverse run. Each published checkpoint was opened in the served training
+view (miniverse source build `4005d55`; the pinned 0.9.2 server cannot save RRDs). The view
+cycled all 16 motion-switcher commands and acknowledged every one, and the RRD was saved through
+the server into `recordings/`. `evidence/miniverse/` on each run branch holds `run.json`, the
+configs, metric segments, recordings, the training log and a SHA-256 manifest.
+
+| Run | Step | Native sha256 | ONNX sha256 | Parity (max abs position target) | Recording |
+| --- | ---: | --- | --- | ---: | --- |
+| `p6-push-tracker2` | 10000 | `4b5e84bbdc3f97d8…` | `572db032…` | 1.6e-6 | `59ff158f-…` |
+| `p6-push-adapter2` | 10000 | `78e0745a2fef3224…` | `cef75d77…` | 1.5e-6 | `ef34a275-…` |
+| `p6-push-adapter-profile` | 10000 | `286532c87004968e…` | `55a3d879…` | 2.2e-6 | `44c8b81e-…` |
+| `p6-ft-profile` | 18000 | `f5197fa93dfd…` | – | – | `9a8e6660-…` |
+| `p6-ft-profile-s2` | 18000 | `8ff0eeed3d2a…` | `fe5741f6…` | 1.6e-6 | `009fb37c-…` |
+| `p6-ft-mix` | 18000 | `53361b49b2396773…` | `490c311301d23161…` | 1.8e-6 | `bbd4a551-…` |
+| `p6-ft-mix-s2` | 18000 | `4acaccbe869be30e…` | `492d782d380caea1…` | 1.9e-6 | `285c2aaa-…` |
+| `p6-ft-rocker45-ctl` | 18000 | `cc82e4ca6d26b6f8…` | `cbeffbfa…` | 2.0e-6 | `f29db6ba-…` |
+
+FSQ code mismatches were 0/32 in every parity check.
+
+`p6-push-adapter2`, `p6-ft-profile` and `p6-ft-profile-s2` trained on a host that was
+destroyed. `p6-push-adapter2` was republished from its HF native step-10000 checkpoint into a
+fresh run directory: the trainer resumed at step 10000 and re-exported, with HF upload off. The
+republish gave the same native and ONNX hashes (`78e0745a…` / `cef75d77…`, parity 1.7e-6). It
+was exercised again (16/16 commands, recording `b5ec3a18-…`, archived under
+`evidence/miniverse-republish/` on its branch). The two superseded `p6-ft-profile` runs were
+not republished; their original recordings are in `evidence/miniverse/` on their branches.
+
+Lean local copies of the six served runs (no resumable state) are in `runs/p6/`.
+
+### Compute and evidence
+
+- Vast hosts: three RTX 5090 training hosts, and one on-demand RTX 4090 host (192 CPU cores)
+  for evaluation and rendering.
+- About $12.4 in total, derived from the account credit (start $13.06, plus a $49.35 top-up,
+  end $50.04). Every instance was destroyed; `vastai show instances` is empty.
+- The per-arm gauntlet outputs (`sim_grid6.json`, `stress_report.json`, contact-quality
+  `windows.jsonl`, push summaries) and the scripts that produced them (`eval6.sh`,
+  `table6.py`, `sim_grid6.py`, `launch6.py`, `republish.py`, `archive_run.py`) are local in
+  `runs/p6-eval/` only. The evaluation host had no HF credential.
+
+### Robot ablation set
+
+The runtime thread received every checkpoint for its damped checkpoint switcher, with this
+caution: in sim, both no-shoe push arms behave like B0 in sneakers. They are for barefoot or
+harnessed tests. Nothing from this phase has been deployed to g1-2.
+
+### Limitations
+
+- Nothing from Phase 6 has run on the robot.
+- The profile shoes are a capsule-geometry proxy parameterized from published adult ranges
+  scaled to a youth foot. They are not measured pairs, and `soft_m` has no published mapping to
+  MuJoCo `solimp`. Neither profile range is an accepted default.
+- The push-arm comparison has one seed per arm. The shoe arms have two seeds for the profile
+  and mix recipes, but one for the control.
+- The fine-tune arms are not trained with pushes; push-adapter-profile is not fine-tuned from
+  rocker45. A shoe+push arm from rocker45 is untested.
+- Contact quality covers jump, locomotion and basic clips (60 windows), not crawls or get-ups.
+- Every evaluation here is native MuJoCo with PyTorch policies, plus training-time ONNX parity.
+  The robot graphs (dollhouse-runtime wrapper) are the runtime thread's export.

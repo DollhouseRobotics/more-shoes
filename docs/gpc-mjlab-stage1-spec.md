@@ -1682,3 +1682,61 @@ The deployment candidate `p5-ft-rocker45` fine-tunes the Stage 1b champion with
 `shoe_ranges = {toe_m: [−0.045, 0.04], drop_m: [0, 0.020]}`. Results are in
 `docs/world-adapter-shoe-ablations.md` (Phase 5). The range is not yet an accepted default: that
 needs owner acceptance after the robot test.
+
+### Shoe profile randomization (experiment, 2026-12-04)
+
+Decision (owner, 2026-12-04): cover shoe shapes the flat parametric sole cannot represent
+(rocker soles, toe spring, heel bevel, soft midsoles) using published shoe data instead of
+measuring pairs, for the child US 4Y–5Y sneakers the robot wears. This is our adaptation, not a
+SHOES paper or public-code setting. It is off by default (`shoe_profile = false`).
+
+Geometry (`shoes.profile_segments`; the seven foot capsules per foot keep their count and are
+re-posed per world, as MJWarp requires):
+
+- A flat section along both lateral edges (±`width`) runs from the end of a central heel bevel
+  to the rocker apex at `BARE_X_FRONT + toe_m`.
+- From the apex to the tip at `BARE_X_FRONT + tip_m`, each edge follows a two-chord parabola
+  that rises `0.5 · L · tan(rocker_rad)` at the tip, with `L = max(tip_m − toe_m, 5 mm)`. When
+  `tip_m ≤ toe_m` the sole ends abruptly at the apex, which is the legacy edge shoe.
+- The central capsule bevels the heel up by `heel_bevel_m` over 25 mm.
+- `soft_m` widens the contact `solimp` transition, a soft midsole.
+- Stack (`sole_m`), drop, heel extension, width and added mass act as in the flat shoe.
+
+`shoe_context` appends the four profile parameters after the six flat ones (10 values,
+normalized over `[min(0, lo), hi]` of `shoes.PROFILE_RANGES`). `init_from` from a six-value
+shoe checkpoint inserts the four new inputs after the existing shoe columns with zero weights.
+
+Ranges (`shoes.PROFILE_RANGES`). Published adult values are scaled to a 4Y–5Y foot
+(222–232 mm long, a shoe about 240–250 mm) on the robot's 186 mm bare foot (0.054 m behind to
+0.132 m ahead of the ankle):
+
+| Parameter | Range | Basis |
+| --- | --- | --- |
+| `toe_m` (apex) | −75 to +20 mm | Rocker apex at 52–65% of shoe length from the heel, forefoot rockers further back (Chapman et al.; PolyU rocker angle × apex study) |
+| `rocker_rad` | 0.05–0.35 | Toe spring 7–30° in rocker-shoe reviews, 10–40° in the commercial shoes modelled by Sichting et al. 2020 |
+| `tip_m` | 25–60 mm | Shoe longer than the foot by 15–25 mm, tip beyond the robot's bare toe |
+| `heel_bevel_m` | 0–8 mm | Heel bevel 7–15° over the rear 25 mm |
+| `sole_m`, `drop_m` | 8–28 mm, 0–20 mm | Stack heights and drops in RunRepeat lab measurements (heel at 12% and forefoot at 75% of shoe length), scaled down for youth shoes |
+| `soft_m` | 0–8 mm | Soft to firm midsoles (no direct published mapping to MuJoCo `solimp`) |
+| `width_m`, `mass_kg`, `friction` | 5–25 mm, 0.12–0.35 kg, 0.6–1.2 | Youth sneaker widths and pair masses |
+
+Sources: [Chapman et al., rocker apex and angle](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC4101361/);
+[rocker angle × apex location (PolyU)](https://research.polyu.edu.hk/en/publications/the-interaction-effects-of-rocker-angle-and-apex-location-in-rock/);
+[Sichting et al. 2020, toe springs](https://pmc.ncbi.nlm.nih.gov/articles/PMC7499201);
+[RunRepeat testing methodology](https://runrepeat.com/testing-methodology). The RunRepeat
+dataset itself is not used, only its published ranges.
+
+Named gauntlet shoes (`shoes.profile_gauntlet_shoes`): `flat_court`, `everyday_trainer`,
+`hw_size4_fit` (the g1-2 size-4 sneaker of 2026-12-04, fitted to its standing logs in sim),
+`soft_walker`, `cushioned_rocker` and `extreme_rocker_ood` (outside the training ranges). They
+are in `gpc-evaluate-stress` (with a 1-tick delay), `gpc-evaluate-contact-quality --shoe` and
+`gpc-evaluate-push --shoe`.
+
+The default `tip_m` range has no abrupt sole ends. `p6-ft-profile` lost rocker45's robustness on
+the abrupt-edge hardware shoe (Phase 6 in `docs/world-adapter-shoe-ablations.md`). The Phase 6
+runs after that finding use `shoe_ranges = {tip_m: [−0.045, 0.06]}` (`EDGE_TIPS`): about 25% of
+shoes end at the apex and about 45% keep a rocker longer than 40 mm. `p6-ft-mix` (two seeds)
+restores the edge-sole robustness. In the gauntlet it is on par with rocker45, not better.
+`p6-push-adapter-profile` (pushes + profile shoes with `EDGE_TIPS` on the push-trained tracker)
+is the only Phase 6 arm good under both pushes and sneakers. Neither range is an accepted
+default; that needs owner acceptance after robot tests.
