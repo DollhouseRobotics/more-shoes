@@ -1,7 +1,9 @@
 # Stage 1 implementation record
 
+> Historical `gpc-mjlab` record, copied unchanged at `75625da`. It describes the FSQ (16x7) tracker and `gpc-mjlab` paths and commands (`src/gpc_mjlab`, `gpc-*` entry points); in this repository the package is `src/super_adapter`, the entry points are `sa-*`, and the tracker uses SuperMimic's continuous 32-D latent ([stage1-spec.md](stage1-spec.md)).
+
 This file records how `src/gpc_mjlab` implements the Stage 1 contract in
-[gpc-mjlab-stage1-spec.md](gpc-mjlab-stage1-spec.md), the engineering choices
+[stage1-spec.md](stage1-spec.md), the engineering choices
 made where the papers and the specification are silent, and the validation
 evidence. Values the spec selects (paper settings and accepted decisions) are
 not repeated here except where an implementation detail depends on them.
@@ -12,7 +14,7 @@ paper values.
 
 The owner selected CQ on 2026-11-19. Stage 1 now trains this recipe directly;
 there is no campaign registry or selector for the rejected recipes. The
-[specification](gpc-mjlab-stage1-spec.md#optimizers-and-learning-rate-schedule)
+[specification](stage1-spec.md#optimizers-and-learning-rate-schedule)
 owns its settings. The world model stays 3 x 2048, with ten model batches and
 4096 imagined rollouts per update. CQ adds the spaced reference window,
 pelvis-anchored scaled reward, imagination-only contact bonus, Muon/Adam

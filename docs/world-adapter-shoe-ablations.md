@@ -1,5 +1,7 @@
 # Stage 1b World Adapter & Sneaker Adaptation Ablations
 
+> Historical `gpc-mjlab` record, copied unchanged at `75625da`. It describes the FSQ (16x7) tracker and `gpc-mjlab` paths and commands (`src/gpc_mjlab`, `gpc-*` entry points); in this repository the package is `src/super_adapter`, the entry points are `sa-*`, and the tracker uses SuperMimic's continuous 32-D latent ([stage1-spec.md](stage1-spec.md)).
+
 ## Summary
 
 We implemented and validated a two-stage **SuperMimic × Any2Track × SHOES** World Adapter pipeline (`Stage1AdapterTrainer`) on the 25-DoF Dollhouse G1 humanoid (`head_pan_joint` and `head_tilt_joint` fixed) trained on the 4-dataset union (`bones-15h-basic`, `bones-advanced`, `bones-floor`, `g1-getups`: 24,467 clips / 55.77 h, `qposSha256=5ac0455d89fe...`, `qvelSha256=f1b77659098e...`, `clipsSha256=ee8c1d785ff4...`).

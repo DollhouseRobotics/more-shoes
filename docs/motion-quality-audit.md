@@ -1,5 +1,7 @@
 # Motion-quality audit of the training corpus (2026-11-07)
 
+> Historical `gpc-mjlab` record, copied unchanged at `75625da`. It describes the FSQ (16x7) tracker and `gpc-mjlab` paths and commands (`src/gpc_mjlab`, `gpc-*` entry points); in this repository the package is `src/super_adapter`, the entry points are `sa-*`, and the tracker uses SuperMimic's continuous 32-D latent ([stage1-spec.md](stage1-spec.md)).
+
 This audit covers the five-dataset union used by Stages 1, 1.5 and 2: 24,870
 clips, 56.8 h, at the revisions pinned before 2026-11-07. It looks for motion a
 deployed robot should never learn to express. The clip-level results are in

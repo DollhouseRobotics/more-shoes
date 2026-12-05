@@ -1,5 +1,7 @@
 # Contact-aware tracking quality: prototype (2026-11-17)
 
+> Copied from `gpc-mjlab` at `75625da`. Paths and commands are adapted to this repository (`src/super_adapter`, `sa-evaluate-contact-quality`); the metric itself is unchanged.
+
 The Stage 1 success check (SuperMimic: pelvis height within 0.25 m and pelvis
 tilt within 0.8 of the reference) passes rollouts that look wrong, such as a
 jump done flat-footed or a crawl that drags the feet where the reference holds
@@ -9,7 +11,7 @@ nothing was trained, and it is not an agreed spec decision.
 
 ## Measure (version 2)
 
-Code: `src/gpc_mjlab/tasks/tracking/rl/contact_quality.py`. Constants are
+Code: `src/super_adapter/tasks/tracking/rl/contact_quality.py`. Constants are
 prototype choices, not calibrated.
 
 - **Track**: per frame, the mean distance of the 15 tracked bodies after the
@@ -108,7 +110,7 @@ are version 2 numbers.
 | Item | Value |
 | --- | --- |
 | Tracker | Latest Stage 1: `models/stage1/shoeft-b-shoes75_policy_0203061.pt` (iteration 203,061, sha256 `b4aa671a…`), trained on 15h basic, floor, getups and crawl, not on bones-advanced |
-| Simulator | Native MuJoCo on CPU, `write_embodiment` training embodiment plus the training plane, nominal physics, bare feet, clean observations, training-code inference (the `gpc-evaluate-stage1 --shoes` bare protocol). Rollouts continue past a naive failure |
+| Simulator | Native MuJoCo on CPU, `write_embodiment` training embodiment plus the training plane, nominal physics, bare feet, clean observations, training-code inference (the `sa-evaluate-stage1 --shoes` bare protocol). Rollouts continue past a naive failure |
 | Windows | Every matching clip from frame 0 in consecutive windows of up to 10 s (shorter than 1 s dropped), started from the reference state |
 | Motions | Floor `164c84a2`, crawl `f13d344d`, getups `0079f8ca` (one prepared union) and advanced `230a5580` (prepared alone) |
 | Clip patterns | Jumps `jump\|hop\|skipping\|leap` (hip-hop dance clips matched by `hop` excluded from jump numbers); crawls `crawl\|quadruped` |
@@ -116,11 +118,11 @@ are version 2 numbers.
 | Hardware | Vast instances 60983311 (version 1), 61000809 (version 2) and 61004824 (version 3): 52-core Xeon Platinum 8272CL, GPU unused, about 0.5 h each at $0.30/h; all destroyed |
 
 ```bash
-gpc-evaluate-contact-quality --motions /root/data/motions-fcg --out /root/cq/crawl-fcg \
+sa-evaluate-contact-quality --motions /root/data/motions-fcg --out /root/cq/crawl-fcg \
   --checkpoint models/stage1/shoeft-b-shoes75_policy_0203061.pt --clips 'crawl|quadruped' --workers 40
-gpc-evaluate-contact-quality --motions /root/data/motions-fcg --out /root/cq/jump-fcg ... --clips 'jump|hop|skipping|leap'
-gpc-evaluate-contact-quality --motions /root/data/motions-adv --out /root/cq/jump-adv ... --clips 'jump|hop|skipping|leap'
-MUJOCO_GL=egl gpc-evaluate-contact-quality ... --out /root/cq/jump-adv --render 'jump_around_001__A494:0'
+sa-evaluate-contact-quality --motions /root/data/motions-fcg --out /root/cq/jump-fcg ... --clips 'jump|hop|skipping|leap'
+sa-evaluate-contact-quality --motions /root/data/motions-adv --out /root/cq/jump-adv ... --clips 'jump|hop|skipping|leap'
+MUJOCO_GL=egl sa-evaluate-contact-quality ... --out /root/cq/jump-adv --render 'jump_around_001__A494:0'
 ```
 
 Version 2 scores were recomputed from the saved rollout states of the same

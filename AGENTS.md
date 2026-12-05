@@ -2,32 +2,36 @@
 
 ## Specification and scope
 
-Read [the training specification](docs/gpc-mjlab-stage1-spec.md) before changing
+This repository (`super-adapter`) is the SuperMimic-native-latent fork of
+`gpc-mjlab`: Stage 1 tracker and Stage 1b world-adapter training with a
+continuous 32-D tanh-bounded latent instead of the FSQ bottleneck. Stage 1.5,
+the Stage 2 token prior, CoLA tasks and the head model are out of scope here.
+
+Read [the training specification](docs/stage1-spec.md) before changing
 training behavior. Preserve accepted decisions and distinguish paper settings,
 public-code defaults and our adaptations. Record new agreed decisions there.
 The README describes the stages; it is not a second hyperparameter source.
 
-This bootstrap contains documentation only. Implement only the work requested
-in the current task. Do not launch full training, provision paid compute or
+Implement only the work requested in the current task. Do not launch full training, provision paid compute or
 modify shared infrastructure without the required authorization and budget.
 
 ## Downstream MJLab architecture
 
 Depend on MJLab as an external, pinned dependency. Do not vendor or fork its
 simulation stack, shadow its `mjlab` namespace, or edit installed dependencies.
-Use the `src/gpc_mjlab` package when implementation begins. These are planned
-locations, not a request to create empty folders or abstractions up front.
+Use the `src/super_adapter` package. These are the package locations, not a
+request to create empty folders or abstractions up front.
 
 | Location | Responsibility |
 | --- | --- |
 | `pyproject.toml` and `uv.lock` | Package/dependency configuration, pinned MJLab version, CLI and task-plugin entry points |
-| `src/gpc_mjlab/asset_zoo/robots/dollhouse_g1/` | Dollhouse robot configuration, joint/body mapping, MJCF and required meshes; nominal actuation and asset provenance |
-| `src/gpc_mjlab/tasks/tracking/tracking_env_cfg.py` | Shared tracking environment construction from MJLab dataclass configs and manager terms |
-| `src/gpc_mjlab/tasks/tracking/config/dollhouse_g1/` | Dollhouse train/play environment variants and task registration, following MJLab's `env_cfgs.py` convention |
-| `src/gpc_mjlab/tasks/tracking/mdp/` | Task observations, motion commands/sampling, rewards, terminations, reset/randomization events and metrics |
-| `src/gpc_mjlab/tasks/tracking/rl/` | Stage-specific configuration and orchestration for tracker training, refinement and prior training |
-| `src/gpc_mjlab/rl/` | Learning components genuinely shared across stages, such as FSQ, networks, learned dynamics and rollout/replay storage |
-| `src/gpc_mjlab/scripts/` | Thin train, play, collect, evaluate and export entry points calling package code |
+| `src/super_adapter/asset_zoo/robots/dollhouse_g1/` | Dollhouse robot configuration, joint/body mapping, MJCF and required meshes; nominal actuation and asset provenance |
+| `src/super_adapter/tasks/tracking/tracking_env_cfg.py` | Shared tracking environment construction from MJLab dataclass configs and manager terms |
+| `src/super_adapter/tasks/tracking/config/dollhouse_g1/` | Dollhouse train/play environment variants and task registration, following MJLab's `env_cfgs.py` convention |
+| `src/super_adapter/tasks/tracking/mdp/` | Task observations, motion commands/sampling, rewards, terminations, reset/randomization events and metrics |
+| `src/super_adapter/tasks/tracking/rl/` | Stage-specific configuration and orchestration for tracker and world-adapter training, export and evaluation |
+| `src/super_adapter/rl/` | Learning components genuinely shared across stages, such as the tracker/latent networks, adapters, learned dynamics and rollout/replay storage |
+| `src/super_adapter/scripts/` | Thin train, play, collect, evaluate and export entry points calling package code |
 | `docs/` | Authoritative spec, design decisions, dataset manifests and small validation reports |
 | `runs/`, `checkpoints/`, `data/` | Untracked run outputs, checkpoints and local datasets; use durable artifact storage for evidence |
 
@@ -79,9 +83,8 @@ static inspection, a clean import or an attractive recording alone.
   result and measured result. Preserve logs and relevant curves, clips,
   checkpoint identifiers or state snapshots as reviewable evidence.
 - Validate stage-specific behavior. Check real/model prediction agreement,
-  encoder/FSQ gradients and code usage for Stage 1; challenging-skill gains
-  and mastered-skill retention for Stage 1.5; held-out token prediction and
-  closed-loop generation/recovery for Stage 2. Validate checkpoint resume and
+  encoder gradients and latent usage/saturation (`latent/*`) for Stage 1, and
+  adapter gradients and action deltas for Stage 1b. Validate checkpoint resume and
   export when those paths change.
 - Use scratch probes or assertions to investigate invariants, then remove
   temporary code before committing. Reusable training, evaluation and export
@@ -98,8 +101,8 @@ static inspection, a clean import or an attractive recording alone.
 ## Stage 1 tracker success metric
 
 Always measure the success of motions produced by a Stage 1 tracker with the
-contact-aware quality metric in `src/gpc_mjlab/tasks/tracking/rl/contact_quality.py`
-(`gpc-evaluate-contact-quality`), described in
+contact-aware quality metric in `src/super_adapter/tasks/tracking/rl/contact_quality.py`
+(`sa-evaluate-contact-quality`), described in
 [docs/contact-quality-evaluation.md](docs/contact-quality-evaluation.md). A
 rollout succeeds when `quality_pass` is true (track × contact ≥ 0.5).
 
@@ -129,7 +132,7 @@ Before changing the integration, run `uv run miniverse agent-help` and read its
 
 Every training run, including smoke and validation runs, is a local Miniverse
 run. Its `--run-dir` is the Miniverse run directory
-(`src/gpc_mjlab/tasks/tracking/rl/telemetry.py`). `miniverse.init` keeps
+(`src/super_adapter/tasks/tracking/rl/telemetry.py`). `miniverse.init` keeps
 `run.json`, `base.mini` (the run's source bundle) and one metric file per
 process start under `metrics/`. Each published checkpoint is
 `checkpoints/step-<N>/`. Resume reuses the same directory and base. Record
@@ -148,7 +151,7 @@ and robot asset identity in the run directory (`config.json`, `miniverse.json`).
 - Log optimization, real rollout, evaluation and throughput metrics throughout
   training. Stage 1 must expose world-model prediction error, actor/critic
   losses, real tracking errors and returns, failure/episode-length statistics,
-  FSQ usage/saturation and actuator saturation. `run.log` streams metrics to
+  latent usage/saturation (`latent/*`) and actuator saturation. `run.log` streams metrics to
   disk as they are logged; they are also appended to `metrics.jsonl`.
 - Publish a Miniverse checkpoint (`run.checkpoint`) for every saved policy
   checkpoint, using the exact exported inference models at the same training
@@ -158,9 +161,8 @@ and robot asset identity in the run directory (`config.json`, `miniverse.json`).
   resumable checkpoints separately; inference exports do not replace
   optimizer/replay/RNG state.
 - Build task-appropriate interactive controls. Trackers need a working motion
-  switcher over several named references. Stage 1.5 needs mastered and
-  challenging examples. Joystick policies need joystick controls. Include
-  frozen companion models when needed, such as the Stage 2 action decoder.
+  switcher over several named references. Include frozen companion models
+  when needed.
   Videos, static previews and stale or placeholder weights do not satisfy this.
 - Verify export parity against native inference. Then open the published
   checkpoint in the served training view, exercise its controls and rollouts,
@@ -206,7 +208,7 @@ ephemeral working copies, not backups.
   - Verified hosts with `reliability > 0.98`, `inet_down > 500`, `inet_up > 200`.
   - Storage cap: `storage_cost <= 0.25` ($/GB-month). Right-size `--disk` to
     workload need (**60–80 GB** for single-GPU runs; **100–120 GB** only for
-    multi-run hosts or Stage 1 → Stage 2 reuse; never default to 200 GB).
+    multi-run hosts or Stage 1 → Stage 1b reuse; never default to 200 GB).
   - Bandwidth cap: `inet_down_cost <= 0.005` and `inet_up_cost <= 0.005` ($/GB)
     to avoid $0.012–$0.04/GB ingress/egress surcharges.
   - `dph_total` ceilings (with right-sized disk):
@@ -220,16 +222,12 @@ ephemeral working copies, not backups.
 
 - Match the GPU to each stage's measured VRAM and scaling:
   - Stage 1 full 4096-env CQ (peaks ~28.5 GB VRAM): `1× RTX 5090`.
-  - Stage 2 prior: `1× RTX 5090` (never `4×` DDP — non-P2P PCIe all-reduce
-    roughly doubles cost per unit of loss).
-  - CoLA RLFT (joystick, crouch, safe-fall, get-down): `1× RTX 4090` by
-    default, or packed 1-per-GPU on a cheap `4× 5090` host.
-  - Head model: `1× RTX 3090`.
+  - Stage 1b adapter: `1× RTX 5090`, or packed 1-per-GPU on a multi-GPU host.
   - Contact-quality CPU evaluation: run on spare training-host CPUs or spin up
     a CPU host briefly to batch-score saved checkpoints, then destroy it; do
     not keep a dedicated eval host idle between checkpoints.
 - Reuse an already-provisioned host across sequential stages (e.g. Stage 1 →
-  Stage 2) or sequential seeds to avoid repeating 20–50 GB image/dataset pulls.
+  Stage 1b) or sequential seeds to avoid repeating 20–50 GB image/dataset pulls.
 
 ### Continuous Hugging Face resume uploads
 
@@ -237,7 +235,7 @@ Follow `saving-training-artifacts` from the start of every training run so any
 preempted spot can resume cleanly on a different machine:
 
 - Before launching expensive work, create or reuse the private
-  `dollhouserobotics/<model-family>` model repository (`private=True`, verified
+  `dollhouserobotics/super-adapter` model repository (`private=True`, verified
   via `repo_info(...).private is True`) and create a dedicated `run/<run-id>`
   branch from a lightweight initialization revision. Upload `run.json` (code
   commit, resolved config, seeds, pinned dataset SHAs, resume command) and
@@ -248,10 +246,8 @@ preempted spot can resume cleanly on a different machine:
   durable remote checkpoints (save + upload time), and record any larger
   recovery window and its reason.
 - Keep remote resumable checkpoints lean:
-  - Stage 2 and CoLA (`resume.pt`) contain no large replay buffer and can be
-    pushed directly.
-  - For Stage 1, Stage 1.5 and get-down, exclude multi-GB reconstructible
-    replay buffers (`replay`, `replay_con`) from Hugging Face uploads by
+  - For Stage 1 and Stage 1b, exclude multi-GB reconstructible
+    replay buffers (`replay`) from Hugging Face uploads by
     default and refill replay on resume via the trainer's warm-up path; only
     include replay state when demonstrably required or explicitly requested,
     and document the reason and upload size.
@@ -311,7 +307,7 @@ bid, and migrating to a new spot:
    later to burn GPU and race on `run/<run-id>`, violating the
    one-coordinator-per-branch rule).
 3. Launch the replacement with `--cancel-unavail`, an explicit `--label`
-   (`gpc-<stage>-<run-id>`), and an idempotent `--onstart-cmd` that pulls the
+   (`sa-<run-id>`), and an idempotent `--onstart-cmd` that pulls the
    exact commit SHA from `latest.json` on `revision="run/<run-id>"`, verifies
    checksums and resumes training on the same branch. Verify the replacement
    reaches `running` and advances past the restored step.

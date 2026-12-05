@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "gpc-mjlab"
+name = "super-adapter"
 version = "0.1.0"
-description = "Stage 1 SuperMimic/Robo-GPC tracker training for the Dollhouse G1 on MJLab"
+description = "Stage 1 tracker and Stage 1b world adapter for the Dollhouse G1 on MJLab, with the SuperMimic-native continuous latent"
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "mjlab @ git+https://github.com/mujocolab/mjlab@dcdf6ce519abfd2ea45e9503ae6fb650b75bb869",
@@ -21,30 +21,16 @@ cu130 = ["torch>=2.14"]
 cpu = ["torch>=2.14"]
 
 [project.scripts]
-gpc-prepare-motions = "gpc_mjlab.scripts.prepare_motions:main"
-gpc-train-stage1 = "gpc_mjlab.scripts.train_stage1:main"
-gpc-evaluate-stage1 = "gpc_mjlab.scripts.evaluate_stage1:main"
-gpc-evaluate-stress = "gpc_mjlab.scripts.evaluate_stress:main"
-gpc-render-adapter-video = "gpc_mjlab.scripts.render_adapter_video:main"
-gpc-evaluate-contact-quality = "gpc_mjlab.scripts.evaluate_contact_quality:main"
-gpc-evaluate-push = "gpc_mjlab.scripts.evaluate_push:main"
-gpc-stratify-stage15 = "gpc_mjlab.scripts.stratify_stage15:main"
-gpc-train-stage15 = "gpc_mjlab.scripts.train_stage15:main"
-gpc-evaluate-stage15 = "gpc_mjlab.scripts.evaluate_stage15:main"
-gpc-train-stage2 = "gpc_mjlab.scripts.train_stage2:main"
-gpc-evaluate-stage2 = "gpc_mjlab.scripts.evaluate_stage2:main"
-gpc-evaluate-stage2-quality = "gpc_mjlab.scripts.evaluate_stage2_quality:main"
-gpc-train-rlft = "gpc_mjlab.scripts.train_rlft:main"
-gpc-render-rlft = "gpc_mjlab.scripts.render_rlft:main"
-gpc-train-crouch = "gpc_mjlab.scripts.train_crouch:main"
-gpc-collect-safe-fall-starts = "gpc_mjlab.scripts.collect_safe_fall_starts:main"
-gpc-train-safe-fall = "gpc_mjlab.scripts.train_safe_fall:main"
-gpc-train-get-down = "gpc_mjlab.scripts.train_get_down:main"
-gpc-train-head = "gpc_mjlab.scripts.train_head:main"
-gpc-evaluate-head = "gpc_mjlab.scripts.evaluate_head:main"
+sa-prepare-motions = "super_adapter.scripts.prepare_motions:main"
+sa-train-stage1 = "super_adapter.scripts.train_stage1:main"
+sa-evaluate-stage1 = "super_adapter.scripts.evaluate_stage1:main"
+sa-evaluate-stress = "super_adapter.scripts.evaluate_stress:main"
+sa-render-adapter-video = "super_adapter.scripts.render_adapter_video:main"
+sa-evaluate-contact-quality = "super_adapter.scripts.evaluate_contact_quality:main"
+sa-evaluate-push = "super_adapter.scripts.evaluate_push:main"
 
 [project.entry-points."mjlab.tasks"]
-gpc_mjlab = "gpc_mjlab.tasks"
+super_adapter = "super_adapter.tasks"
 
 [tool.uv]
 conflicts = [[{ extra = "cu130" }, { extra = "cpu" }]]
@@ -66,7 +52,7 @@ torch = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/gpc_mjlab"]
+packages = ["src/super_adapter"]
 
 [tool.hatch.metadata]
 allow-direct-references = true
