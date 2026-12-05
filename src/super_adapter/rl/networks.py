@@ -107,7 +107,8 @@ def latent_stats(z: torch.Tensor, prefix: str = "latent/") -> dict[str, torch.Te
   it is ``latent_dim`` for isotropic use and 1 when one direction dominates."""
   z = z.float()
   std = z.std(0)
-  c = torch.cov(z.T)
+  zc = z - z.mean(0)
+  c = zc.T @ zc / (z.shape[0] - 1)  # torch.cov synchronizes, which breaks CUDA-graph capture
   return {
     f"{prefix}abs_mean": z.abs().mean(),
     f"{prefix}saturation_fraction": (z.abs() > 0.99).float().mean(),
