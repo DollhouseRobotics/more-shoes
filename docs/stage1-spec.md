@@ -1,7 +1,7 @@
 # super-adapter training specification
 
 Status: accepted Stage 1 / Stage 1b formulation for `super-adapter`.
-Last updated: 2026-12-05.
+Last updated: 2026-12-06.
 
 `super-adapter` is a fork of `gpc-mjlab` (branch
 `t3/world-adapter-shoe-ablations` at `75625da`) that keeps its Stage 1
@@ -73,6 +73,12 @@ representation so that its tracker could teach a token prior; this repository
 drops that requirement to measure what the discrete bottleneck costs or buys
 for tracking, push recovery and shoe adaptation. Every other Stage 1 and
 Stage 1b setting is unchanged from `gpc-mjlab` at `75625da`.
+
+The first comparison (2026-12-06) re-ran the three Phase 6 push arms with only
+`latent_dim = 32` changed (launch configs copied from the FSQ runs' `run.json`,
+`probe_share = 0`). Results and evidence are in
+[supermimic-latent-ablations.md](supermimic-latent-ablations.md). No metric
+constant, reward or randomization setting changed.
 
 ## Confirmed method and teacher contract
 
