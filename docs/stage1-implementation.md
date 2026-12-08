@@ -1,6 +1,6 @@
 # Stage 1 implementation record
 
-> Historical `gpc-mjlab` record, copied unchanged at `75625da`. It describes the FSQ (16x7) tracker and `gpc-mjlab` paths and commands (`src/gpc_mjlab`, `gpc-*` entry points); in this repository the package is `src/super_adapter`, the entry points are `sa-*`, and the tracker uses SuperMimic's continuous 32-D latent ([stage1-spec.md](stage1-spec.md)).
+> Historical `gpc-mjlab` record, copied unchanged at `75625da`. It describes the FSQ (16x7) tracker and `gpc-mjlab` paths and commands (`src/gpc_mjlab`, `gpc-*` entry points); in this repository the package is `src/more_shoes`, the entry points are `sa-*`, and the tracker uses SuperMimic's continuous 32-D latent ([stage1-spec.md](stage1-spec.md)).
 
 This file records how `src/gpc_mjlab` implements the Stage 1 contract in
 [stage1-spec.md](stage1-spec.md), the engineering choices

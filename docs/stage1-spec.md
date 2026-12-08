@@ -262,7 +262,7 @@ Owner decision of 2026-11-21: future runs that hold joints fixed (in practice
 `head_pan_joint` and `head_tilt_joint`) remove them from the learned models
 entirely rather than masking them. This is our adaptation; neither paper has
 fixed joints. Set `Stage1Cfg.fixed_joints`, with a corpus prepared with the
-same `--zero-joints` (`sa-prepare-motions` records them as `zeroedJoints`, and
+same `--zero-joints` (`ms-prepare-motions` records them as `zeroedJoints`, and
 Stage 1 refuses a mismatch).
 `observations.PolicyJoints` defines the controlled joints once, in canonical
 order without the fixed joints, and every policy-facing width follows from it.
@@ -816,7 +816,7 @@ private `DollhouseRobotics/push-mimic` repository (`docs/results-2026-11-23.md`,
 touchdowns (about 2.5 at 250 N, against 5.5 without pushes), foot slide and
 clean tracking as recipes with touchdown, capture-point, tilt and settle terms,
 and reproduced at a second seed. Code: `tasks/tracking/mdp/push.py`,
-evaluation `tasks/tracking/rl/push_eval.py` (`sa-evaluate-push`).
+evaluation `tasks/tracking/rl/push_eval.py` (`ms-evaluate-push`).
 `push_share=0` turns it off and keeps the CQ network widths and replay.
 
 - Share and start state: a share of training resets, rising from
@@ -875,7 +875,7 @@ recording an explicit change of scope.
 
 Recorded change of scope, 2026-11-05: the first full Stage 1 training run uses
 the union of five private datasets, as Carlos requested, instead of the
-50-hour corpus. `sa-prepare-motions --datasets` pins them:
+50-hour corpus. `ms-prepare-motions --datasets` pins them:
 - `dollhouse-g1-bones-15hrs-basic` at `fe408321`
 - `dollhouse-g1-bones-advanced` at `831bfecf`
 - `dollhouse-g1-bones-floor` at `7f05f58f`
@@ -887,7 +887,7 @@ from the corpus for every stage from here on. The
 [motion-quality audit](motion-quality-audit.md) identified 380 clips, all of
 which are removed: involuntary convulsing, acted shaking and one-frame joint
 snaps of at least 1.5 rad. Its 1.0-1.5 rad review tier is kept. The new
-revisions pinned by `sa-prepare-motions` are:
+revisions pinned by `ms-prepare-motions` are:
 - basic at `940f7173`, with 29 clips removed
 - advanced at `230a5580`, with 313 clips removed
 - floor at `164c84a2`, with 38 clips removed
@@ -912,7 +912,7 @@ decoder reference information still passes through the encoder latent.
 CQ was selected from completed comparisons at seeds 1, 2 and 3 and 20,000
 combined-recipe updates per seed. The campaign scripts and alternative recipe
 definitions are not included in the accepted implementation. The 10-hour
-selection remains reproducible with `sa-prepare-motions --subset-10h`; its
+selection remains reproducible with `ms-prepare-motions --subset-10h`; its
 conversion caches the per-clip reference contact flags used by CQ. Other
 prepared datasets calibrate missing contacts once at trainer construction.
 
@@ -1124,8 +1124,8 @@ dataset itself is not used, only its published ranges.
 Named gauntlet shoes (`shoes.profile_gauntlet_shoes`): `flat_court`, `everyday_trainer`,
 `hw_size4_fit` (the g1-2 size-4 sneaker of 2026-12-04, fitted to its standing logs in sim),
 `soft_walker`, `cushioned_rocker` and `extreme_rocker_ood` (outside the training ranges). They
-are in `sa-evaluate-stress` (with a 1-tick delay), `sa-evaluate-contact-quality --shoe` and
-`sa-evaluate-push --shoe`.
+are in `ms-evaluate-stress` (with a 1-tick delay), `ms-evaluate-contact-quality --shoe` and
+`ms-evaluate-push --shoe`.
 
 The default `tip_m` range has no abrupt sole ends. `p6-ft-profile` lost rocker45's robustness on
 the abrupt-edge hardware shoe (Phase 6 in `docs/world-adapter-shoe-ablations.md`). The Phase 6

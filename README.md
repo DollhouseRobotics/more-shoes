@@ -43,10 +43,10 @@ Python headers PyTorch's Triton kernels compile against:
 ```bash
 uv sync --extra cu130        # or --extra cpu
 export HF_TOKEN=...
-uv run sa-prepare-motions --source data/src --output data/motions \
+uv run ms-prepare-motions --source data/src --output data/motions \
   --datasets bones-15h-basic bones-advanced bones-floor g1-getups \
   --zero-joints head_pan_joint head_tilt_joint
-uv run sa-train-stage1 --motions data/motions --run-dir runs/<job> --iterations <N> \
+uv run ms-train-stage1 --motions data/motions --run-dir runs/<job> --iterations <N> \
   --set fixed_joints=head_pan_joint,head_tilt_joint
 ```
 
@@ -54,11 +54,11 @@ A Stage 1b adapter run adds `adapter_type=anyadapter base_checkpoint=<tracker
 resume_noreplay.pt>` and the adapter settings; see the results document for the
 exact launch configurations.
 
-Evaluation entry points: `sa-evaluate-stage1`, `sa-evaluate-stress`,
-`sa-evaluate-contact-quality`, `sa-evaluate-push` and
-`sa-render-adapter-video`.
+Evaluation entry points: `ms-evaluate-stage1`, `ms-evaluate-stress`,
+`ms-evaluate-contact-quality`, `ms-evaluate-push` and
+`ms-render-adapter-video`.
 
-Re-running `sa-train-stage1` with the same `--run-dir` resumes the native
+Re-running `ms-train-stage1` with the same `--run-dir` resumes the native
 state and the same Miniverse run. Every policy checkpoint is exported, checked
 for parity and published into the run directory as a Miniverse checkpoint with
 a motion switcher over example references. Watch runs with

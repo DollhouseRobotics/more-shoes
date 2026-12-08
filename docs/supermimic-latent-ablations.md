@@ -31,7 +31,7 @@ The spec's "Policy representation and network sizes" section is the authoritativ
 
 Commits on `main`:
 
-- `614e2bf`: rename to `super_adapter`/`sa-*`, continuous latent, export/adapter/evaluator paths,
+- `614e2bf`: rename to `more_shoes`/`sa-*`, continuous latent, export/adapter/evaluator paths,
   `latent/*` metrics, spec and docs.
 - `123fdbb`: compute the latent covariance without `torch.cov`, which synchronizes and broke
   CUDA-graph capture in the first smoke run.
@@ -41,7 +41,7 @@ All training and evaluation below ran at `123fdbb`.
 ## Validation before the long runs
 
 Hosts: Vast RTX 5090 (CUDA 13.0 image), `uv sync --extra cu130 --frozen`, the four-dataset corpus
-prepared by `sa-prepare-motions` (`clips.json` `ee8c1d785ff4` on every host).
+prepared by `ms-prepare-motions` (`clips.json` `ee8c1d785ff4` on every host).
 
 | Check | Command / run | Result |
 | --- | --- | --- |
@@ -144,7 +144,7 @@ training, with equal success. The adapter's own correction is slightly larger.
 
 ## Phase 6 evaluation
 
-`eval6.sh` (copied from `gpc-mjlab` `runs/p6-eval/`, adapted to `super_adapter`/`sa-*`) on the
+`eval6.sh` (copied from `gpc-mjlab` `runs/p6-eval/`, adapted to `more_shoes`/`sa-*`) on the
 native PyTorch step-10000 policies at source revision `123fdbb`, CPU, on Vast hosts. Each cell
 format is the same as the Phase 6 report. FSQ columns are the Phase 6 outputs (`runs/p6-eval/`,
 evaluation source `5d61bc1`/`3cb01fa`).
@@ -225,7 +225,7 @@ policies: SA tracker `f20dd09fa60d3755…`, SA adapter `41f58d28e91e8a92…`, SA
 | profile_cushioned_rocker_delay1 | 107.0 (track 0.979) | 118.3 | 95.8 | 89.6 | 2.8 (track 0.979) | 3.1 |
 | profile_extreme_rocker_ood_delay1 | 279.2 | 278.7 (track 0.979) | 275.9 | 235.9 | 2.4 | 2.4 |
 
-### Contact quality (`sa-evaluate-contact-quality`, 60 windows): quality (track / contact)
+### Contact quality (`ms-evaluate-contact-quality`, 60 windows): quality (track / contact)
 
 | Arm | Latent | Shoe | Jump (17) | Locomotion (29) | Other/basic (14) |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -252,7 +252,7 @@ render (inspected frame by frame) the robot completes the jump sequence next to 
 It scores 0.70 (track 0.72, contact 0.97), so the deficit is tracking, not contact. The adapter
 renders were produced but not inspected.
 
-### Push recovery (`sa-evaluate-push`): fall rate / touchdowns / foot slide in the window (m) / peak tilt (°), 16 pushes per force
+### Push recovery (`ms-evaluate-push`): fall rate / touchdowns / foot slide in the window (m) / peak tilt (°), 16 pushes per force
 
 Bare feet, no delay:
 

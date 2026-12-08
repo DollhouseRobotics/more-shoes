@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "super-adapter"
+name = "more-shoes"
 version = "0.1.0"
-description = "Stage 1 tracker and Stage 1b world adapter for the Dollhouse G1 on MJLab, with the SuperMimic-native continuous latent"
+description = "Stage 1 motion tracker with shoe domain randomization for the Dollhouse G1 on MJLab, with the SuperMimic-native continuous latent"
 requires-python = ">=3.11,<3.14"
 dependencies = [
   "mjlab @ git+https://github.com/mujocolab/mjlab@dcdf6ce519abfd2ea45e9503ae6fb650b75bb869",
@@ -21,16 +21,16 @@ cu130 = ["torch>=2.14"]
 cpu = ["torch>=2.14"]
 
 [project.scripts]
-sa-prepare-motions = "super_adapter.scripts.prepare_motions:main"
-sa-train-stage1 = "super_adapter.scripts.train_stage1:main"
-sa-evaluate-stage1 = "super_adapter.scripts.evaluate_stage1:main"
-sa-evaluate-stress = "super_adapter.scripts.evaluate_stress:main"
-sa-render-adapter-video = "super_adapter.scripts.render_adapter_video:main"
-sa-evaluate-contact-quality = "super_adapter.scripts.evaluate_contact_quality:main"
-sa-evaluate-push = "super_adapter.scripts.evaluate_push:main"
+ms-prepare-motions = "more_shoes.scripts.prepare_motions:main"
+ms-train-stage1 = "more_shoes.scripts.train_stage1:main"
+ms-evaluate-stage1 = "more_shoes.scripts.evaluate_stage1:main"
+ms-evaluate-stress = "more_shoes.scripts.evaluate_stress:main"
+ms-render-adapter-video = "more_shoes.scripts.render_adapter_video:main"
+ms-evaluate-contact-quality = "more_shoes.scripts.evaluate_contact_quality:main"
+ms-evaluate-push = "more_shoes.scripts.evaluate_push:main"
 
 [project.entry-points."mjlab.tasks"]
-super_adapter = "super_adapter.tasks"
+more_shoes = "more_shoes.tasks"
 
 [tool.uv]
 conflicts = [[{ extra = "cu130" }, { extra = "cpu" }]]
@@ -52,7 +52,7 @@ torch = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/super_adapter"]
+packages = ["src/more_shoes"]
 
 [tool.hatch.metadata]
 allow-direct-references = true

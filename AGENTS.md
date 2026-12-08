@@ -19,19 +19,19 @@ modify shared infrastructure without the required authorization and budget.
 
 Depend on MJLab as an external, pinned dependency. Do not vendor or fork its
 simulation stack, shadow its `mjlab` namespace, or edit installed dependencies.
-Use the `src/super_adapter` package. These are the package locations, not a
+Use the `src/more_shoes` package. These are the package locations, not a
 request to create empty folders or abstractions up front.
 
 | Location | Responsibility |
 | --- | --- |
 | `pyproject.toml` and `uv.lock` | Package/dependency configuration, pinned MJLab version, CLI and task-plugin entry points |
-| `src/super_adapter/asset_zoo/robots/dollhouse_g1/` | Dollhouse robot configuration, joint/body mapping, MJCF and required meshes; nominal actuation and asset provenance |
-| `src/super_adapter/tasks/tracking/tracking_env_cfg.py` | Shared tracking environment construction from MJLab dataclass configs and manager terms |
-| `src/super_adapter/tasks/tracking/config/dollhouse_g1/` | Dollhouse train/play environment variants and task registration, following MJLab's `env_cfgs.py` convention |
-| `src/super_adapter/tasks/tracking/mdp/` | Task observations, motion commands/sampling, rewards, terminations, reset/randomization events and metrics |
-| `src/super_adapter/tasks/tracking/rl/` | Stage-specific configuration and orchestration for tracker and world-adapter training, export and evaluation |
-| `src/super_adapter/rl/` | Learning components genuinely shared across stages, such as the tracker/latent networks, adapters, learned dynamics and rollout/replay storage |
-| `src/super_adapter/scripts/` | Thin train, play, collect, evaluate and export entry points calling package code |
+| `src/more_shoes/asset_zoo/robots/dollhouse_g1/` | Dollhouse robot configuration, joint/body mapping, MJCF and required meshes; nominal actuation and asset provenance |
+| `src/more_shoes/tasks/tracking/tracking_env_cfg.py` | Shared tracking environment construction from MJLab dataclass configs and manager terms |
+| `src/more_shoes/tasks/tracking/config/dollhouse_g1/` | Dollhouse train/play environment variants and task registration, following MJLab's `env_cfgs.py` convention |
+| `src/more_shoes/tasks/tracking/mdp/` | Task observations, motion commands/sampling, rewards, terminations, reset/randomization events and metrics |
+| `src/more_shoes/tasks/tracking/rl/` | Stage-specific configuration and orchestration for tracker and world-adapter training, export and evaluation |
+| `src/more_shoes/rl/` | Learning components genuinely shared across stages, such as the tracker/latent networks, adapters, learned dynamics and rollout/replay storage |
+| `src/more_shoes/scripts/` | Thin train, play, collect, evaluate and export entry points calling package code |
 | `docs/` | Authoritative spec, design decisions, dataset manifests and small validation reports |
 | `runs/`, `checkpoints/`, `data/` | Untracked run outputs, checkpoints and local datasets; use durable artifact storage for evidence |
 
@@ -101,8 +101,8 @@ static inspection, a clean import or an attractive recording alone.
 ## Stage 1 tracker success metric
 
 Always measure the success of motions produced by a Stage 1 tracker with the
-contact-aware quality metric in `src/super_adapter/tasks/tracking/rl/contact_quality.py`
-(`sa-evaluate-contact-quality`), described in
+contact-aware quality metric in `src/more_shoes/tasks/tracking/rl/contact_quality.py`
+(`ms-evaluate-contact-quality`), described in
 [docs/contact-quality-evaluation.md](docs/contact-quality-evaluation.md). A
 rollout succeeds when `quality_pass` is true (track × contact ≥ 0.5).
 
@@ -132,7 +132,7 @@ Before changing the integration, run `uv run miniverse agent-help` and read its
 
 Every training run, including smoke and validation runs, is a local Miniverse
 run. Its `--run-dir` is the Miniverse run directory
-(`src/super_adapter/tasks/tracking/rl/telemetry.py`). `miniverse.init` keeps
+(`src/more_shoes/tasks/tracking/rl/telemetry.py`). `miniverse.init` keeps
 `run.json`, `base.mini` (the run's source bundle) and one metric file per
 process start under `metrics/`. Each published checkpoint is
 `checkpoints/step-<N>/`. Resume reuses the same directory and base. Record
