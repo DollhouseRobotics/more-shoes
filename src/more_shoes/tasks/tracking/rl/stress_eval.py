@@ -1,7 +1,6 @@
 """Extended standing-in-shoes and sim-to-real stress evaluation in native MuJoCo.
 
-Measures both Stage 1 (plain Tracker) and Stage 1b (AdaptedTracker) policies
-with zero state-estimation observations across:
+Measures Stage 1 tracker policies with zero state-estimation observations across:
   - Normal standing pose stability (clean & noisy sensor noise) under bare,
     named sneakers, held-out high-drop/thick-sole shoes, soft contact (solref),
     action latency (1-2 ticks), +5 kg payload, and compound real-sneaker stress.
@@ -26,7 +25,6 @@ from more_shoes.asset_zoo.robots.dollhouse_g1.shoes import (
   apply_shoe,
   profile_gauntlet_shoes,
 )
-from more_shoes.rl.adapter import tracker_history_len
 from more_shoes.tasks.tracking.mdp import jitter as J
 from more_shoes.tasks.tracking.mdp import observations as O
 from more_shoes.tasks.tracking.mdp import rewards as R
@@ -59,7 +57,7 @@ def default_stress_conditions() -> list[StressCondition]:
   compound_shoe = Shoe("compound_shoe", 0.035, 0.012, 0.030, 0.015, 0.012, 0.45, 0.85, 0.060)
   # Shortened-forefoot (rocker / toe-spring proxy) sneakers. ``rocker_t20_d16`` matches the
   # g1-2 sneaker logs of 2026-12-04 in native sim (steady ankle target/torque and stepping
-  # bursts); see docs/world-adapter-shoe-ablations.md.
+  # bursts); see docs/stage1-spec.md "Rocker-sole shoe ranges".
   rocker_t20_d16 = Shoe("rocker_t20_d16", 0.030, 0.016, -0.020, 0.010, 0.010, 0.40, 1.0, 0.030)
   rocker_t20_d10 = Shoe("rocker_t20_d10", 0.030, 0.010, -0.020, 0.010, 0.010, 0.40, 1.0, 0.030)
   rocker_t45_d10 = Shoe("rocker_t45_d10", 0.030, 0.010, -0.045, 0.010, 0.010, 0.40, 1.0, 0.030)
@@ -147,7 +145,6 @@ def standing_stress(
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
   j = O.tracker_joints(tracker)
-  hlen = tracker_history_len(tracker)
   noise_scale = O.noise_scale("cpu", j)
   gen = torch.Generator().manual_seed(seed)
   tracker = copy.deepcopy(tracker).cpu().eval()
@@ -185,7 +182,9 @@ def standing_stress(
       obs = O.actor_observation(s, prev, torch.zeros(1, len(names)), default_q, j)
       if noisy:
         obs = obs + (2.0 * torch.rand(obs.shape, generator=gen) - 1.0) * noise_scale
-      hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+      hist = (
+        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+      )
       a = tracker(O.encoder_features(kin_torso, s, ref_enc, future_enc, j), hist)
       a = a.clamp(-action_clip, action_clip)
       queue = [a, *queue[:-1]]
@@ -255,7 +254,6 @@ def tracking_stress(
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
   j = O.tracker_joints(tracker)
-  hlen = tracker_history_len(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   index = {c["name"]: i for i, c in enumerate(lib.clips)}
   n = len(windows)
@@ -300,7 +298,7 @@ def tracking_stress(
       break
     s = state()
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
-    hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     f = start + i
     ref_now = lib.state(clip, f).float()
     fut = lib.state(clip[:, None], f[:, None] + offs).float()

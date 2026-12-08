@@ -36,12 +36,10 @@ from pathlib import Path
 
 import torch
 
-from more_shoes.rl.adapter import build_tracker_from_state
-from more_shoes.rl.networks import tracker_weights
+from more_shoes.rl.networks import build_tracker_from_state, tracker_weights
 from more_shoes.tasks.tracking.mdp import observations as O
 from more_shoes.tasks.tracking.rl import standing as S
 from more_shoes.tasks.tracking.rl.stage1 import Stage1Trainer, build_kinematics
-from more_shoes.tasks.tracking.rl.stage1_adapter import Stage1AdapterTrainer
 from more_shoes.tasks.tracking.rl.stage1_cfg import Stage1Cfg
 from more_shoes.tasks.tracking.rl.stage1_run import env_device
 
@@ -78,26 +76,14 @@ def main() -> None:
   p.add_argument("--seed", type=int, default=0)
   p.add_argument("--workers", type=int, default=2)
   args = p.parse_args()
-  stored = json.loads((args.run_dir / "config.json").read_text())
-  stored.setdefault("push_share", 0.0)  # runs from before push episodes trained without
-  for key in (
-    "actor_betas",
-    "example_clips",
-    "reference_offsets",
-    "fixed_joints",
-    "id_model_widths",
-  ):
-    if key in stored:
-      stored[key] = tuple(stored[key])
-  cfg = Stage1Cfg(**stored)
+  cfg = Stage1Cfg.from_stored(json.loads((args.run_dir / "config.json").read_text()))
   if args.standing:
     standing(args, cfg)
     return
   if args.shoes:
     shoes(args, cfg)
     return
-  trainer_cls = Stage1AdapterTrainer if cfg.adapter_type else Stage1Trainer
-  t = trainer_cls(cfg, args.motions, args.device)
+  t = Stage1Trainer(cfg, args.motions, args.device)
   t.load_resumable(
     torch.load(args.run_dir / "resume.pt", map_location=args.device, weights_only=False)
   )

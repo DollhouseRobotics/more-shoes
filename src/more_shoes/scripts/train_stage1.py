@@ -31,20 +31,7 @@ def main() -> None:
   overrides = parse_overrides(args.set)
   config_path = args.run_dir / "config.json"
   if config_path.exists():  # resume: the stored configuration is authoritative
-    stored = json.loads(config_path.read_text())
-    stored.setdefault("push_share", 0.0)  # runs from before push episodes trained without
-    for key in (
-      "actor_betas",
-      "example_clips",
-      "reference_offsets",
-      "fixed_joints",
-      "id_model_widths",
-    ):
-      if key in stored:
-        stored[key] = tuple(stored[key])
-      if key in overrides:
-        overrides[key] = tuple(overrides[key])
-    cfg = Stage1Cfg(**stored)
+    cfg = Stage1Cfg.from_stored(json.loads(config_path.read_text()))
     if any(getattr(cfg, k) != v for k, v in overrides.items()):
       raise SystemExit(f"overrides differ from stored config {config_path}")
   else:

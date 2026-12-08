@@ -64,7 +64,7 @@ class Tracker(nn.Module):
   ``joints`` (an ``observations.PolicyJoints``, not saved with the weights)
   names the controlled joints of a tracker without its fixed joints, whose
   action and observation widths are smaller; None means all 27 joints.
-  Exports and the Stage 1b adapter read it to size their interfaces."""
+  Exports read it to size their interfaces."""
 
   def __init__(
     self,
@@ -95,6 +95,38 @@ class Tracker(nn.Module):
 
   def forward(self, features: torch.Tensor, history: torch.Tensor) -> torch.Tensor:
     return self.decode(self.encode(features), history)
+
+
+def tracker_latent_dim(cfg: dict) -> int:
+  """The saved run's continuous latent width. gpc-mjlab FSQ checkpoints have no
+  ``latent_dim`` and a 16-wide quantized latent; this codebase cannot load them."""
+  if "latent_dim" not in cfg:
+    raise ValueError(
+      "checkpoint config has no latent_dim: it is a gpc-mjlab FSQ tracker, not a "
+      "continuous-latent tracker"
+    )
+  return int(cfg["latent_dim"])
+
+
+def build_tracker_from_state(state: dict, device: str = "cpu") -> Tracker:
+  """Reconstruct a saved Stage 1 ``Tracker`` (EMA weights when present).
+
+  Stage 1b world-adapter checkpoints from super-adapter carry an ``adapter_type``
+  and extra modules; they are not supported here."""
+  from more_shoes.tasks.tracking.mdp import observations as O
+
+  cfg = state["cfg"]
+  if cfg.get("adapter_type"):
+    raise ValueError(
+      f"checkpoint is a Stage 1b {cfg['adapter_type']!r} world adapter; load it with "
+      "DollhouseRobotics/super-adapter"
+    )
+  j = O.PolicyJoints.from_stage1(cfg, device)
+  model = Tracker(
+    j.encoder_dim, j.history_dim, j.num, joints=j, latent_dim=tracker_latent_dim(cfg)
+  ).to(device)
+  model.load_state_dict(tracker_weights(state))
+  return model.eval()
 
 
 @torch.no_grad()

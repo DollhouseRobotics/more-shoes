@@ -12,7 +12,7 @@ Example:
     --render-directions backward left
   One pose, eight rollouts per force and direction (repeat 0 is rendered):
     ... --pose Idle_001:120 --repeats 8 --jitter-deg 15
-  Stage 1b AdaptedTracker checkpoints load too. ``--shoe NAME`` puts a named
+  ``--shoe NAME`` puts a named
   evaluation or profile-gauntlet shoe on the robot, and ``--action-delay 1``
   holds actions one policy step as on hardware.
 """
@@ -26,7 +26,7 @@ from pathlib import Path
 import torch
 
 from more_shoes.asset_zoo.robots.dollhouse_g1 import shoes as SH
-from more_shoes.rl.adapter import build_tracker_from_state
+from more_shoes.rl.networks import build_tracker_from_state
 from more_shoes.scripts.evaluate_contact_quality import embodiment, floor_model
 from more_shoes.tasks.tracking.mdp import push as P
 from more_shoes.tasks.tracking.mdp.motion_library import MotionLibrary
@@ -160,7 +160,6 @@ def main() -> None:
       checkpoint=path,
       iteration=state.get("iteration"),
       push_share=cfg.push_share,
-      adapter_type=cfg.adapter_type,
       summary=PE.summarize(rows),
     )
     print(

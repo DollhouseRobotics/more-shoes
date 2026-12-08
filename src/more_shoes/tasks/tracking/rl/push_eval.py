@@ -25,7 +25,6 @@ import numpy as np
 import torch
 
 from more_shoes.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-from more_shoes.rl.adapter import tracker_history_len
 from more_shoes.rl.networks import Tracker
 from more_shoes.tasks.tracking.mdp import kinematics as K
 from more_shoes.tasks.tracking.mdp import observations as O
@@ -60,8 +59,8 @@ def rollouts(
 ) -> list[dict]:
   """Each case: clip, frame (held standing frame), force (N), direction
   (degrees from the heading) and duration_s. Returns per case the metrics and
-  the per-step arrays needed for rendering. ``tracker`` is a Stage 1 Tracker or
-  a Stage 1b AdaptedTracker. ``lift`` is the shoe's ankle raise on a shod
+  the per-step arrays needed for rendering. ``tracker`` is a Stage 1 Tracker.
+  ``lift`` is the shoe's ankle raise on a shod
   ``model``: the robot starts that much higher and the sole probes of foot
   contact, touchdowns and slide are lowered by it, as in training.
   ``action_delay`` holds each action for that many policy steps."""
@@ -72,7 +71,6 @@ def rollouts(
   torso = model.body("torso_link").id
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
-  hlen = tracker_history_len(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   n = len(cases)
   clip = torch.tensor([c["clip"] for c in cases])
@@ -110,7 +108,7 @@ def rollouts(
   rec["pstate"].append(p)
   for _ in range(steps):
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
-    hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     ref_now = P.held_reference(ref, p)
     fut = P.held_reference(ref[:, None].expand(-1, len(offs), -1), p)
     a = tracker(O.encoder_features(kin_torso, s, ref_now, fut, j), hist).clamp(

@@ -31,16 +31,14 @@ import torch
 import torch.multiprocessing as mp
 
 from more_shoes.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-from more_shoes.rl.adapter import build_tracker_from_state, tracker_history_len
-from more_shoes.rl.networks import tracker_weights
+from more_shoes.rl.networks import build_tracker_from_state, tracker_weights
 from more_shoes.tasks.tracking.mdp import observations as O
 from more_shoes.tasks.tracking.mdp.motion_library import MotionLibrary
 from more_shoes.tasks.tracking.rl import export as E
 from more_shoes.tasks.tracking.rl import standing as S
 from more_shoes.tasks.tracking.rl.hf_upload import HFCheckpointUploader
 from more_shoes.tasks.tracking.rl.stage1 import Stage1Trainer, build_kinematics
-from more_shoes.tasks.tracking.rl.stage1_adapter import Stage1AdapterTrainer
-from more_shoes.tasks.tracking.rl.stage1_cfg import Stage1Cfg
+from more_shoes.tasks.tracking.rl.stage1_cfg import TUPLE_FIELDS, Stage1Cfg
 from more_shoes.tasks.tracking.rl.telemetry import CheckpointPublisher, Telemetry
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
@@ -171,7 +169,6 @@ def export_policy_checkpoint(
   j = O.PolicyJoints(controlled_joints)
   tracker = build_tracker_from_state({"cfg": cfg_dict, "tracker": tracker_state}, device="cpu")
   tracker.eval().requires_grad_(False)
-  hlen = tracker_history_len(tracker)
   kin, kin_torso = build_kinematics("cpu")
   for k in (kin, kin_torso):
     k.requires_grad_(False)
@@ -199,7 +196,7 @@ def export_policy_checkpoint(
     samples.append(
       (
         s,
-        torch.randn(1, (hlen - 1) * j.obs_dim, generator=gen),
+        torch.randn(1, (O.HISTORY - 1) * j.obs_dim, generator=gen),
         torch.randn(1, j.num, generator=gen),
         torch.tensor([[float(i % 4 == 0)]]),
         torch.tensor([m]),
@@ -257,8 +254,7 @@ class Stage1Run:
     self.cfg, self.motions, self.run_dir, self.device = cfg, Path(motions), Path(run_dir), device
     self.run_dir.mkdir(parents=True, exist_ok=True)
     self.job_id = name
-    trainer_cls = Stage1AdapterTrainer if cfg.adapter_type else Stage1Trainer
-    self.trainer = trainer_cls(cfg, self.motions, device)
+    self.trainer = Stage1Trainer(cfg, self.motions, device)
     self.examples_names = list(cfg.example_clips) or E.select_examples(self.motions)
     self.examples = MotionLibrary(self.motions, "cpu", clip_names=self.examples_names)
     self.standing_poses = self._standing_poses()
@@ -563,9 +559,18 @@ def parse_overrides(pairs: list[str]) -> dict:
       out[key] = tuple(v for v in value.split(",") if v)
     else:
       out[key] = json.loads(value)
-    if key in ("reference_offsets", "id_model_widths"):
+    if key == "reference_offsets":
       if not isinstance(out[key], list) or any(type(v) is not int for v in out[key]):
         raise ValueError(f"{key} must be a JSON integer array")
+    if key == "shoe_ranges" and (
+      not isinstance(out[key], dict)
+      or any(
+        not isinstance(r, list) or len(r) != 2 or any(type(v) not in (int, float) for v in r)
+        for r in out[key].values()
+      )
+    ):  # key names are checked against the shoe ranges when the environment is built
+      raise ValueError('shoe_ranges must be a JSON object of [lo, hi], e.g. {"tip_m":[0,0.06]}')
+    if key in TUPLE_FIELDS:
       out[key] = tuple(out[key])
   return out
 

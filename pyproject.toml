@@ -25,7 +25,7 @@ ms-prepare-motions = "more_shoes.scripts.prepare_motions:main"
 ms-train-stage1 = "more_shoes.scripts.train_stage1:main"
 ms-evaluate-stage1 = "more_shoes.scripts.evaluate_stage1:main"
 ms-evaluate-stress = "more_shoes.scripts.evaluate_stress:main"
-ms-render-adapter-video = "more_shoes.scripts.render_adapter_video:main"
+ms-render-shoe-video = "more_shoes.scripts.render_shoe_video:main"
 ms-evaluate-contact-quality = "more_shoes.scripts.evaluate_contact_quality:main"
 ms-evaluate-push = "more_shoes.scripts.evaluate_push:main"
 

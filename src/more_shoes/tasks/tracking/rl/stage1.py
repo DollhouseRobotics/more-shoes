@@ -157,7 +157,6 @@ class Stage1Trainer:
     )
     steps = round(cfg.episode_seconds * POLICY_HZ)
     self.episode_steps = steps
-    self.history_len = cfg.adapter_history if cfg.adapter_type else O.HISTORY
     # Shoe & expanded DR adaptation: wider context, shoes on a fraction of
     # training resets, and an always-shod evaluation env next to the bare one.
     self.ctx_dim = context_dim_for(
@@ -183,7 +182,6 @@ class Stage1Trainer:
       actuator_friction=cfg.actuator_friction,
       action_delay_max=cfg.action_delay_max,
       lift_encoder_ref=cfg.lift_encoder_ref,
-      history_len=self.history_len,
       reference_offsets=cfg.reference_offsets,
       joints=j,
     )

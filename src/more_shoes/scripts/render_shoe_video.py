@@ -1,10 +1,16 @@
-"""Render color Miniverse-style rollout videos of Stage 1 / Stage 1b trackers in shoes.
+"""Render color rollout videos of Stage 1 trackers in a stress-evaluation shoe.
 
-Preserves the Dollhouse G1's real MJCF visual materials (silver/slate/teal mask),
-adds studio lighting, a Miniverse-style checkered floor, and bright colored 3D
-shoe visuals matching the exact physical shoe capsules on each foot. Supports
-single-policy or side-by-side comparison (e.g. Baseline vs World Adapter) on
-both normal standing poses and dynamic reference tracking clips.
+Simulates one or two tracker checkpoints in a ``stress_eval`` condition (shoe,
+payload, action delay, push) from a quiet standing pose or along one reference
+clip, and writes them side by side with drift and fall status. Keeps the
+Dollhouse G1's MJCF materials and adds studio lighting, a checkered floor and a
+colored box on each foot. The boxes only outline the shoe's sole, toe and heel
+extent; physics uses the shoe's real capsules (``shoes.apply_shoe``).
+
+Example:
+  MUJOCO_GL=egl ms-render-shoe-video --motions data/motions --out runs/video/stand.mp4 \\
+    --checkpoints runs/a/checkpoints/policy_0010000.pt runs/b/checkpoints/policy_0010000.pt \\
+    --labels barefoot shoe-dr --condition running_sneaker --mode standing
 """
 
 from __future__ import annotations
@@ -20,7 +26,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from more_shoes.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from more_shoes.asset_zoo.robots.dollhouse_g1 import shoes as SH
-from more_shoes.rl.adapter import build_tracker_from_state, tracker_history_len
+from more_shoes.rl.networks import build_tracker_from_state
 from more_shoes.tasks.tracking.mdp import observations as O
 from more_shoes.tasks.tracking.mdp import rewards as R
 from more_shoes.tasks.tracking.mdp.motion_library import POLICY_HZ, MotionLibrary
@@ -159,7 +165,6 @@ def _rollout_frames(
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
   j = O.tracker_joints(tracker)
-  hlen = tracker_history_len(tracker)
   noise_scale = O.noise_scale("cpu", j)
   gen = torch.Generator().manual_seed(0)
   action_clip = float(cfg["action_clip"])
@@ -207,7 +212,9 @@ def _rollout_frames(
       obs = O.actor_observation(s, prev, torch.zeros(1, len(names)), default_q, j)
       if noisy:
         obs = obs + (2.0 * torch.rand(obs.shape, generator=gen) - 1.0) * noise_scale
-      hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+      hist = (
+        obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+      )
       if mode == "standing":
         ref_now = ref0.clone()
         fut = ref0[:, None].expand(1, O.FUTURE, 67).clone()
@@ -274,7 +281,7 @@ def _rollout_frames(
 
 
 def main() -> None:
-  p = argparse.ArgumentParser(description=__doc__)
+  p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
   p.add_argument("--motions", type=Path, required=True)
   p.add_argument("--checkpoints", nargs="+", type=Path, required=True, help="1 or 2 checkpoints")
   p.add_argument("--labels", nargs="+", required=True)

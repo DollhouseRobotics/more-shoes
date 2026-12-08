@@ -50,7 +50,6 @@ import numpy as np
 import torch
 
 from more_shoes.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-from more_shoes.rl.adapter import tracker_history_len
 from more_shoes.rl.networks import Tracker
 from more_shoes.tasks.tracking.mdp import kinematics as K
 from more_shoes.tasks.tracking.mdp import observations as O
@@ -313,7 +312,6 @@ def rollout(
   default_q = torch.tensor([G1.DEFAULT_JOINT_POS[n] for n in names])
   scale = torch.tensor([G1.ACTION_SCALE[n] for n in names])
   j = O.tracker_joints(tracker)
-  hlen = tracker_history_len(tracker)
   tracker = copy.deepcopy(tracker).cpu().eval()
   index = {c["name"]: i for i, c in enumerate(lib.clips)}
   n = len(windows)
@@ -340,7 +338,7 @@ def rollout(
   for i in range(T):
     s = robot[-1]
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
-    hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     f = start + i
     ref_now = lib.state(clip, f).float()
     fut = lib.state(clip[:, None], f[:, None] + offs).float()

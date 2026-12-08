@@ -1,4 +1,4 @@
-"""Run the standing-in-shoes and sim-to-real stress benchmark on any Stage 1/1b checkpoint."""
+"""Run the standing-in-shoes and sim-to-real stress benchmark on any Stage 1 tracker checkpoint."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 
 import torch
 
-from more_shoes.rl.adapter import build_tracker_from_state
+from more_shoes.rl.networks import build_tracker_from_state
 from more_shoes.tasks.tracking.mdp import observations as O
 from more_shoes.tasks.tracking.mdp.motion_library import MotionLibrary
 from more_shoes.tasks.tracking.rl import export as E
@@ -98,7 +98,6 @@ def main() -> None:
     "checkpoint": str(args.checkpoint),
     "checkpoint_sha256": hashlib.sha256(args.checkpoint.read_bytes()).hexdigest(),
     "iteration": state.get("iteration"),
-    "adapter_type": cfg.get("adapter_type", ""),
     "standing": standing_rows,
     "tracking": tracking_rows,
   }

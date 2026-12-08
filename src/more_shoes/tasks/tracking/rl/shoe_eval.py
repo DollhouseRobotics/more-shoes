@@ -26,8 +26,7 @@ import torch
 
 from more_shoes.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
 from more_shoes.asset_zoo.robots.dollhouse_g1.shoes import Shoe, apply_shoe
-from more_shoes.rl.adapter import build_tracker_from_state, tracker_history_len
-from more_shoes.rl.networks import Tracker
+from more_shoes.rl.networks import Tracker, build_tracker_from_state
 from more_shoes.tasks.tracking.mdp import jitter as J
 from more_shoes.tasks.tracking.mdp import kinematics as K
 from more_shoes.tasks.tracking.mdp import observations as O
@@ -137,7 +136,6 @@ def track_windows(
   targets = torch.zeros(T, n, len(names))
   valid = torch.zeros(T, n, dtype=torch.bool)
   prev, hist = torch.zeros(n, j.num), None
-  hlen = tracker_history_len(tracker)
   offs = torch.tensor(O.validate_reference_offsets(reference_offsets))
   for i in range(T):
     live = alive & (i < steps)
@@ -145,7 +143,7 @@ def track_windows(
       break
     s = state()
     obs = O.actor_observation(s, prev, torch.zeros(n, len(names)), default_q, j)
-    hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+    hist = obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
     f = start + i
     ref_now = lib.state(clip, f).float()
     fut = lib.state(clip[:, None], f[:, None] + offs).float()

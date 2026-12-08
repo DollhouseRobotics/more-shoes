@@ -6,7 +6,26 @@ Choice are engineering choices recorded in docs/stage1-implementation.md.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
+
+# Stage 1b world-adapter fields that super-adapter stored in every config.json;
+# tracker runs from there are loaded without them (Stage1Cfg.from_stored).
+LEGACY_ADAPTER_FIELDS = (
+  "adapter_type",
+  "base_checkpoint",
+  "adapter_history",
+  "adapter_latent_dim",
+  "adapter_rank",
+  "adapter_alpha",
+  "adapter_lr",
+  "wm_mode",
+  "detach_adapter_latent",
+  "id_model_window",
+  "id_model_batches",
+  "id_model_batch_size",
+  "id_model_widths",
+)
+TUPLE_FIELDS = ("actor_betas", "example_clips", "reference_offsets", "fixed_joints")
 
 
 @dataclass
@@ -61,7 +80,7 @@ class Stage1Cfg:
   seed: int = 1
   eval_seed: int = 12345
   example_clips: tuple[str, ...] = field(default_factory=tuple)  # Miniverse switcher
-  # --- Shoe adaptation (our adaptation; docs/stage1-spec.md) ---
+  # --- Shoe and dynamics randomization (our adaptation; docs/stage1-spec.md) ---
   shoe_probability: float = 0.0  # training resets wearing random shoes (events.py)
   shoe_context: bool = False  # append shoe parameters to world-model and critic context
   shoe_solref: bool = False  # randomize foot contact time constant [0.02, 0.08] s on shod resets
@@ -77,24 +96,10 @@ class Stage1Cfg:
   action_delay_max: int = 0  # per-episode uniform action latency in [0, action_delay_max] ticks
   push_interval_s: float = 0.0  # mean seconds between random XY pelvis velocity kicks (0 = off)
   push_vel_max: float = 0.0  # max XY pelvis push velocity m/s
-  nominal_physics: bool = False  # Stage 1a clean-sim training without dynamics randomization
+  nominal_physics: bool = False  # clean-sim training without dynamics randomization
   sensor_noise: bool = True  # disable for noiseless clean-sim ablation
   reset_perturbation: bool = True
   lift_encoder_ref: bool = False  # lift encoder reference Z by shoe ankle_raise_m (ablation Z1/Z2)
-  # --- Stage 1b World Adapter (Any2Track + SHOES over frozen Stage 1a Tracker) ---
-  adapter_type: str = ""  # "", anyadapter, shoes_film, shoes_film_obs, lora, action_residual
-  base_checkpoint: str = ""  # Stage 1a policy_*.pt or resume.pt to freeze as base
-  adapter_history: int = 80  # proprioceptive history length H for HistoryEncoder
-  adapter_latent_dim: int = 128  # dynamics latent e_t dimension
-  adapter_rank: int = 64  # low-rank bottleneck for lora adapter
-  adapter_alpha: float = 0.5  # bounded FiLM modulation amplitude for shoes_film
-  adapter_lr: float = 1e-4  # learning rate for adapter + history encoder / W_id
-  wm_mode: str = "dual"  # dual (W_priv BPTT + W_id), unified (W_id for both), bptt_only, rma
-  detach_adapter_latent: bool = True  # stop BPTT gradients into HistoryEncoder (Any2Track default)
-  id_model_window: int = 16  # autoregressive rollout steps N for W_id
-  id_model_batches: int = 10
-  id_model_batch_size: int = 2048
-  id_model_widths: tuple[int, ...] = (512, 512, 256, 256, 128)
   # --- Durable Hugging Face resume uploads (saving-training-artifacts) ---
   hf_repo: str = ""  # private model repo, e.g. dollhouserobotics/more-shoes (not created)
   hf_branch: str = ""  # run/<run-id> branch (auto-derived from run_dir name if empty)
@@ -159,3 +164,26 @@ class Stage1Cfg:
 
   def to_dict(self) -> dict:
     return asdict(self)
+
+  @classmethod
+  def from_stored(cls, stored: dict) -> Stage1Cfg:
+    """A run directory's ``config.json``. Runs from before push episodes trained
+    without them. Tracker configs written by super-adapter carry the removed
+    Stage 1b fields, which are dropped; a world-adapter config is refused."""
+    stored = dict(stored)
+    stored.setdefault("push_share", 0.0)
+    if stored.get("adapter_type"):
+      raise ValueError(
+        f"config is a Stage 1b {stored['adapter_type']!r} world-adapter run; "
+        "use DollhouseRobotics/super-adapter"
+      )
+    for key in LEGACY_ADAPTER_FIELDS:
+      stored.pop(key, None)
+    known = {f.name for f in fields(cls)}
+    unknown = sorted(set(stored) - known)
+    if unknown:
+      raise ValueError(f"unknown Stage1Cfg fields {unknown}")
+    for key in TUPLE_FIELDS:
+      if key in stored:
+        stored[key] = tuple(stored[key])
+    return cls(**stored)

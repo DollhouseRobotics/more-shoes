@@ -78,7 +78,7 @@ def _init(
   ankle_raise_m: float = 0.0,
 ):
   from more_shoes.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-  from more_shoes.rl.adapter import build_tracker_from_state
+  from more_shoes.rl.networks import build_tracker_from_state
   from more_shoes.tasks.tracking.mdp.motion_library import MotionLibrary
   from more_shoes.tasks.tracking.rl import contact_quality as CQ
   from more_shoes.tasks.tracking.rl.stage1 import build_kinematics

@@ -23,7 +23,6 @@ import numpy as np
 import torch
 
 from more_shoes.asset_zoo.robots.dollhouse_g1 import dollhouse_g1_constants as G1
-from more_shoes.rl.adapter import tracker_history_len
 from more_shoes.rl.networks import Tracker
 from more_shoes.tasks.tracking.mdp import jitter as J
 from more_shoes.tasks.tracking.mdp import kinematics as K
@@ -114,13 +113,14 @@ def standing_check(
       mujoco.mj_forward(model, data)
       feet0 = data.xpos[feet, :2].copy()
       prev, hist, errs, fell = torch.zeros(1, j.num), None, [], -1
-      hlen = tracker_history_len(tracker)
       for i in range(steps):
         s = state()
         obs = O.actor_observation(s, prev, torch.zeros(1, len(names)), default_q, j)
         if noisy:
           obs = obs + (2.0 * torch.rand(obs.shape, generator=gen) - 1.0) * noise_scale
-        hist = obs.repeat(1, hlen) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+        hist = (
+          obs.repeat(1, O.HISTORY) if hist is None else torch.cat((hist[:, j.obs_dim :], obs), -1)
+        )
         a = tracker(O.encoder_features(kin_torso, s, ref, future, j), hist)
         a = a.clamp(-action_clip, action_clip)
         targets[i, p] = default_q + scale * j.expand(a)[0]

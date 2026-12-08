@@ -161,7 +161,6 @@ class RealEnv:
     push_interval_s: float = 0.0,
     push_vel_max: float = 0.0,
     lift_encoder_ref: bool = False,
-    history_len: int = O.HISTORY,
     reference_offsets: Sequence[int] = FUTURE_OFFSETS,
     reward_scale: float = 1.0,
     reward_anchor: int = R.ANCHOR,
@@ -221,7 +220,6 @@ class RealEnv:
     self.push_interval_s = float(push_interval_s)
     self.push_vel_max = float(push_vel_max)
     self.lift_encoder_ref = bool(lift_encoder_ref)
-    self.history_len = int(history_len)
     self.cmd.start_lift = phys.lift
     self.lib, self.sampler = library, sampler
     self.kin, self.kin_torso = kin, kin_torso
@@ -237,7 +235,7 @@ class RealEnv:
     ctrl = self.robot.indexing.ctrl_ids
     self.ctrl = ctrl
     n = num_envs
-    self.history = torch.zeros(n, self.history_len, self.joints.obs_dim, device=device)
+    self.history = torch.zeros(n, O.HISTORY, self.joints.obs_dim, device=device)
     self.prev_action = torch.zeros(n, self.joints.num, device=device)
     self.action_delay = torch.zeros(n, dtype=torch.long, device=device)
     self.action_queue = torch.zeros(n, self.action_delay_max + 1, self.joints.num, device=device)
@@ -317,7 +315,7 @@ class RealEnv:
       self.ep_limit[env_ids] = self.push.episode_steps(self.pstate[env_ids], self.episode_steps)
     zero = torch.zeros(len(env_ids), self.joints.num, device=self.device)
     obs = self.observe(s, zero, env_ids)
-    self.history[env_ids] = obs[:, None].expand(-1, self.history_len, -1)
+    self.history[env_ids] = obs[:, None].expand(-1, O.HISTORY, -1)
     self.prev_action[env_ids] = 0.0
     self.ep_len[env_ids] = 0
     self.ep_return[env_ids] = 0.0
