@@ -1,15 +1,22 @@
-# super-adapter training specification
+# more-shoes training specification
 
-Status: accepted Stage 1 / Stage 1b formulation for `super-adapter`.
-Last updated: 2026-12-06.
+Status: accepted Stage 1 tracker formulation for `more-shoes`.
+Last updated: 2026-12-08.
 
-`super-adapter` is a fork of `gpc-mjlab` (branch
-`t3/world-adapter-shoe-ablations` at `75625da`) that keeps its Stage 1
-model-based tracker trainer, the Stage 1b world adapter (AnyAdapter), push
-episodes and shoe randomization, and replaces one thing: the Robo-GPC 16x7 FSQ
-bottleneck between the motion encoder and the decoder is replaced by
-SuperMimic's native continuous latent (see "Policy representation"). The
-purpose is an ablation of the representation with everything else held fixed.
+`more-shoes` trains the Stage 1 motion tracker with shoe domain
+randomization. It descends from `gpc-mjlab` (branch
+`t3/world-adapter-shoe-ablations` at `75625da`) through `super-adapter`, and
+keeps `gpc-mjlab`'s model-based tracker trainer, push episodes and shoe
+randomization with one change: the Robo-GPC 16x7 FSQ bottleneck between the
+motion encoder and the decoder is replaced by SuperMimic's native continuous
+latent (see "Policy representation").
+
+The Stage 1b world adapter (AnyAdapter) and its ablations were removed on
+2026-12-08: a plain tracker trained with profile-shoe randomization matched or
+beat it in sneakers on the robot and in simulation
+([shoe-randomization-results.md](shoe-randomization-results.md)). The adapter
+and its records remain in
+[DollhouseRobotics/super-adapter](https://github.com/DollhouseRobotics/super-adapter).
 
 Because there are no discrete codes, the GPC Stage 1.5 consolidation, Stage 2
 token prior, CoLA tasks (joystick, crouch, safe-fall, get-down) and head
@@ -66,19 +73,13 @@ Explicit decisions in this file take precedence. If the paper does not
 specify a detail, record it as unresolved rather than silently importing an
 old recipe or framework default.
 
-Decision (owner, 2026-12-05): `super-adapter` uses SuperMimic's native
-continuous latent instead of `gpc-mjlab`'s Robo-GPC FSQ contract. `gpc-mjlab`
-chose SuperMimic's model-based policy optimization with Robo-GPC's discrete
-representation so that its tracker could teach a token prior; this repository
-drops that requirement to measure what the discrete bottleneck costs or buys
-for tracking, push recovery and shoe adaptation. Every other Stage 1 and
-Stage 1b setting is unchanged from `gpc-mjlab` at `75625da`.
-
-The first comparison (2026-12-06) re-ran the three Phase 6 push arms with only
-`latent_dim = 32` changed (launch configs copied from the FSQ runs' `run.json`,
-`probe_share = 0`). Results and evidence are in
-[supermimic-latent-ablations.md](supermimic-latent-ablations.md). No metric
-constant, reward or randomization setting changed.
+Decision (owner, 2026-12-05): use SuperMimic's native continuous latent
+instead of `gpc-mjlab`'s Robo-GPC FSQ contract. `gpc-mjlab` chose SuperMimic's
+model-based policy optimization with Robo-GPC's discrete representation so
+that its tracker could teach a token prior; this repository drops that
+requirement. Every other Stage 1 setting is unchanged from `gpc-mjlab` at
+`75625da`. The super-adapter comparison of the two latents on the Phase 6 push
+arms is recorded in that repository.
 
 ## Confirmed method and teacher contract
 
@@ -126,7 +127,7 @@ Our decisions, not SuperMimic settings, carried over unchanged from
 activations (ELU in encoder/decoder), the fixed input normalizers, the decoder
 output layer scaled by 0.01 with zero bias at initialization, the encoder kept
 in FP32 outside bf16 autocast, the policy EMA, the actor learning-rate
-multiplier and trigger, the CQ reward/contact recipe, and the Stage 1b adapter.
+multiplier and trigger, and the CQ reward/contact recipe.
 The encoder's last linear layer and the decoder's first linear layer change
 shape (16 -> 32), so those two layers draw different initial weights from the
 same seed; the world model and critic are initialized identically.
@@ -714,7 +715,7 @@ corruption.
 | Motor-strength scale | [0.8, 1.2] | ER Table II, Decision |
 | PD-gain scale | [0.8, 1.2] | ER Table II, Decision |
 | Joint-armature scale | [1.0, 1.05] | ER Table II, Decision |
-| Mid-episode velocity pushes | Disabled throughout Stage 1 training | SM Appendix A, Decision |
+| Mid-episode velocity pushes | Disabled by default; `push_interval_s` and `push_vel_max` enable them (see "Shoe and dynamics randomization knobs") | SM Appendix A, Decision |
 
 Joint calibration and motor-zero offset name the same selected randomizer,
 not two independently sampled offsets. Draw one persistent bias per joint;
@@ -787,7 +788,8 @@ leave training unchanged.
   capsules per foot keep their count and move per world (`geom_pos`,
   `geom_quat`, `geom_size`, bounds); the foot inertials add a uniform-box shoe.
   Friction keeps the selected friction draw above and the contact time
-  constant stays 0.02 s; softer contact is evaluated, not trained.
+  constant stays 0.02 s unless `shoe_solref` randomizes it (see "Shoe and
+  dynamics randomization knobs").
 - `shoe_context` appends the six realized shoe parameters to the world-model
   and critic context (bare is all zeros), normalized over [0, range maximum].
   The decoder does not receive it, as for the other context.
@@ -1039,28 +1041,39 @@ foot contact parameters, action clipping, checkpoint/export contracts, validatio
 gates and budget) is recorded as engineering choices, not paper values, in
 [stage1-implementation.md](stage1-implementation.md).
 
-## Stage 1a/1b World Adapter for shoe and dynamics transfer (2026-12-02)
+## Shoe and dynamics randomization knobs (2026-12-02)
 
-Decision (owner, 2026-12-02): explore replacing single-stage domain
-randomization with a two-stage SuperMimic × Any2Track × SHOES architecture on
-the 25-DoF policy interface (`fixed_joints = head_pan_joint, head_tilt_joint`)
-using the four-dataset union (`bones-15h-basic`, `bones-advanced`,
-`bones-floor`, `g1-getups`; `probe_share = 0`). The immediate deployment target
-is a Stage 1 tracker that stands stably in real sneakers with zero
-state-estimation observations. (In `gpc-mjlab` it also had to stay drop-in
-compatible with Stage 2 prior training; that requirement does not apply here.)
+Decision (owner, 2026-12-02): the deployment target is a tracker that stands
+stably in real sneakers with zero state-estimation observations, on the
+25-DoF policy interface (`fixed_joints = head_pan_joint, head_tilt_joint`) and
+the four-dataset union (`bones-15h-basic`, `bones-advanced`, `bones-floor`,
+`g1-getups`; `probe_share = 0`). These randomizers were introduced in
+`gpc-mjlab` as "Stage 1b domains" for a world adapter. They apply to a plain
+tracker unchanged. All are our adaptation, not SuperMimic or SHOES settings,
+and all are off by default, so the defaults leave CQ training unchanged.
 
-| Component | Selected contract | Provenance |
+| `Stage1Cfg` field | Effect | Context entries (`shoe_context` or own) |
 | --- | --- | --- |
-| Stage 1a base | Train `Tracker` (encoder, continuous 32-D latent, decoder) in clean nominal physics (`nominal_physics = true`, bare feet, sensor noise and reset perturbations on) | Any2Track Stage 1 adapted to SuperMimic CQ |
-| Frozen base boundary | Freeze the complete Stage 1a `Tracker` (encoder, latent, decoder, normalizers) in Stage 1b; only the decoder is modulated | Decision (kept from gpc-mjlab, where it served Robo-GPC token compatibility) |
-| History encoder `φ` | 1D temporal ConvMLP over `H` frames (default 80 = 1.60 s at 50 Hz) of pure proprioception (`q - q_def, q̇, ω, g, a_prev`; no state estimation) → `e_t ∈ ℝ^128` | Any2Track `ConvMLP` |
-| Dynamics proxy `W_id` | Train-only autoregressive velocity-delta `WorldModel` (`[512, 512, 256, 256, 128]`) conditioned only on `e_t` over `N = 16` steps (`L_wm_id`), with reset-padded history | Any2Track proxy + SuperMimic `SI.compose` |
-| BPTT world model `W_priv` | Privileged `3 × 2048` `WorldModel(ctx_n)` drives 32-step differentiable BPTT for the decoder adapter while updating rolling `H`-frame history and `e_t` online | Adaptation (ablated against unified `W_id`, BPTT-only and RMA) |
-| Decoder adapter `ξ` | Zero-/identity-initialized modulation attached strictly to the frozen decoder; candidates ablated: `anyadapter` (Any2Track), `shoes_film` / `shoes_film_obs` (SHOES bounded FiLM + `e_t`-conditioned action linear adapter), `lora` (low-rank + multi-layer `e_t`), and `action_residual` | Any2Track + SHOES adaptation |
-| Expanded Stage 1b domains | Parametric sneakers (`shoe_probability = 0.5–0.75`), foot contact compliance (`geom_solref ∈ [0.02, 0.08]` s), actuator `dof_frictionloss`/`dof_damping` `[0.5, 2.0]×`, per-episode action delay (`0–2` ticks), and mid-episode XY velocity pushes (`0.6 m/s`) | Adaptation (ablated progressively D0 → D3) |
+| `shoe_probability` | Share of training resets wearing a random shoe pair ("Shoe randomization") | 6 flat or 10 profile shoe values with `shoe_context` |
+| `shoe_solref` | On shod resets, foot contact time constant uniform in [0.02, 0.08] s | 1 with `shoe_context` |
+| `shoe_ranges`, `shoe_profile` | Shoe parameter ranges and profile shoes (below) | |
+| `actuator_friction` | Per-episode, per-joint `dof_frictionloss` and `dof_damping` scales uniform in [0.5, 2.0] | 2 × 27 |
+| `action_delay_max` | Per-episode action latency uniform in {0, …, `action_delay_max`} policy steps; imagination applies the same delay from replay | 1 |
+| `push_interval_s`, `push_vel_max` | Random XY pelvis velocity kicks, each axis uniform in ±`push_vel_max` m/s, on each policy step with probability 1 / (50 · `push_interval_s`) | none |
+| `nominal_physics` | Clean simulation: no physical randomization, no delay, no kicks; shoes still apply | |
 
-Defaults in `Stage1Cfg` keep existing Stage 1 behavior unchanged (`adapter_type = ""`, `nominal_physics = false`, `shoe_solref = false`, `actuator_friction = false`, `action_delay_max = 0`, `push_vel_max = 0`). Checkpoints save through private Hugging Face storage (`gpc-mjlab` used `dollhouserobotics/dollhouse-g1-25dof-world-adapter`; `super-adapter` uses `dollhouserobotics/super-adapter`, lean `resume_noreplay.pt` per `saving-training-artifacts`) alongside local Miniverse runs.
+The world model and critic receive the extra context; the decoder does not.
+Context entries are appended in the order of the table.
+
+Shoe tracker recipe (2026-12-08, not a `Stage1Cfg` default): the robot-tested tracker is
+`gpc-mjlab`'s `p7-push-tracker-shoedr` (FSQ latent; 20,000 iterations, seed 1):
+`shoe_probability = 0.75`, `shoe_context`, `shoe_solref`, `shoe_profile`,
+`shoe_ranges = {tip_m: [−0.045, 0.06]}` (`EDGE_TIPS`), `actuator_friction`,
+`action_delay_max = 2`, `push_interval_s = 5`, `push_vel_max = 0.6`, push
+episodes at their defaults, `probe_share = 0`. The README gives the launch on
+this repository's continuous latent, which has not been trained yet.
+Simulation results for the FSQ run are in
+[shoe-randomization-results.md](shoe-randomization-results.md).
 
 ### Rocker-sole shoe ranges (experiment, 2026-12-04)
 
@@ -1073,10 +1086,9 @@ This is our adaptation, not a SHOES paper or public-code setting. It comes from 
 stutter of 2026-12-04: the foot rolled over its front edge while the champion held 13–19 Nm of
 ankle torque. Native sim with toe −20 mm and drop 10–16 mm reproduces that behaviour.
 
-The deployment candidate `p5-ft-rocker45` fine-tunes the Stage 1b champion with
-`shoe_ranges = {toe_m: [−0.045, 0.04], drop_m: [0, 0.020]}`. Results are in
-`docs/world-adapter-shoe-ablations.md` (Phase 5). The range is not yet an accepted default: that
-needs owner acceptance after the robot test.
+`gpc-mjlab`'s Phase 5 candidate `p5-ft-rocker45` (a world adapter) trained with
+`shoe_ranges = {toe_m: [−0.045, 0.04], drop_m: [0, 0.020]}`; its results are in
+super-adapter's `docs/world-adapter-shoe-ablations.md`. This range is not an accepted default.
 
 ### Shoe profile randomization (experiment, 2026-12-04)
 
@@ -1127,11 +1139,8 @@ Named gauntlet shoes (`shoes.profile_gauntlet_shoes`): `flat_court`, `everyday_t
 are in `ms-evaluate-stress` (with a 1-tick delay), `ms-evaluate-contact-quality --shoe` and
 `ms-evaluate-push --shoe`.
 
-The default `tip_m` range has no abrupt sole ends. `p6-ft-profile` lost rocker45's robustness on
-the abrupt-edge hardware shoe (Phase 6 in `docs/world-adapter-shoe-ablations.md`). The Phase 6
-runs after that finding use `shoe_ranges = {tip_m: [−0.045, 0.06]}` (`EDGE_TIPS`): about 25% of
-shoes end at the apex and about 45% keep a rocker longer than 40 mm. `p6-ft-mix` (two seeds)
-restores the edge-sole robustness. In the gauntlet it is on par with rocker45, not better.
-`p6-push-adapter-profile` (pushes + profile shoes with `EDGE_TIPS` on the push-trained tracker)
-is the only Phase 6 arm good under both pushes and sneakers. Neither range is an accepted
-default; that needs owner acceptance after robot tests.
+The default `tip_m` range has no abrupt sole ends, and training on it lost robustness on the
+abrupt-edge hardware shoe (`gpc-mjlab` Phase 6, recorded in super-adapter's
+`docs/world-adapter-shoe-ablations.md`). `shoe_ranges = {tip_m: [−0.045, 0.06]}` (`EDGE_TIPS`)
+restores it: about 25% of shoes end at the apex and about 45% keep a rocker longer than 40 mm.
+`EDGE_TIPS` is part of the shoe tracker recipe above; it is not the `Stage1Cfg` default.

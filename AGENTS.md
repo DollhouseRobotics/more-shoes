@@ -2,10 +2,15 @@
 
 ## Specification and scope
 
-This repository (`super-adapter`) is the SuperMimic-native-latent fork of
-`gpc-mjlab`: Stage 1 tracker and Stage 1b world-adapter training with a
-continuous 32-D tanh-bounded latent instead of the FSQ bottleneck. Stage 1.5,
-the Stage 2 token prior, CoLA tasks and the head model are out of scope here.
+This repository (`more-shoes`) trains the Stage 1 motion tracker with shoe
+domain randomization: SuperMimic's continuous 32-D tanh-bounded latent,
+model-based BPTT, the CQ rewards and push-recovery episodes, with randomized
+flat and profile shoes, contact compliance, actuator friction, action delay and
+velocity kicks. It descends from `gpc-mjlab` (FSQ latent) through
+`super-adapter`, which keeps the Stage 1b world adapter
+([DollhouseRobotics/super-adapter](https://github.com/DollhouseRobotics/super-adapter)).
+World adapters, Stage 1.5, the Stage 2 token prior, CoLA tasks and the head
+model are out of scope here.
 
 Read [the training specification](docs/stage1-spec.md) before changing
 training behavior. Preserve accepted decisions and distinguish paper settings,
@@ -29,8 +34,8 @@ request to create empty folders or abstractions up front.
 | `src/more_shoes/tasks/tracking/tracking_env_cfg.py` | Shared tracking environment construction from MJLab dataclass configs and manager terms |
 | `src/more_shoes/tasks/tracking/config/dollhouse_g1/` | Dollhouse train/play environment variants and task registration, following MJLab's `env_cfgs.py` convention |
 | `src/more_shoes/tasks/tracking/mdp/` | Task observations, motion commands/sampling, rewards, terminations, reset/randomization events and metrics |
-| `src/more_shoes/tasks/tracking/rl/` | Stage-specific configuration and orchestration for tracker and world-adapter training, export and evaluation |
-| `src/more_shoes/rl/` | Learning components genuinely shared across stages, such as the tracker/latent networks, adapters, learned dynamics and rollout/replay storage |
+| `src/more_shoes/tasks/tracking/rl/` | Tracker configuration and orchestration: training, export, and the contact-quality, shoe, stress, standing and push evaluations |
+| `src/more_shoes/rl/` | Learning components shared by training, export and evaluation, such as the tracker/latent networks, learned dynamics, optimizer and replay storage |
 | `src/more_shoes/scripts/` | Thin train, play, collect, evaluate and export entry points calling package code |
 | `docs/` | Authoritative spec, design decisions, dataset manifests and small validation reports |
 | `runs/`, `checkpoints/`, `data/` | Untracked run outputs, checkpoints and local datasets; use durable artifact storage for evidence |
@@ -83,9 +88,11 @@ static inspection, a clean import or an attractive recording alone.
   result and measured result. Preserve logs and relevant curves, clips,
   checkpoint identifiers or state snapshots as reviewable evidence.
 - Validate stage-specific behavior. Check real/model prediction agreement,
-  encoder gradients and latent usage/saturation (`latent/*`) for Stage 1, and
-  adapter gradients and action deltas for Stage 1b. Validate checkpoint resume and
-  export when those paths change.
+  encoder gradients and latent usage/saturation (`latent/*`) for Stage 1. For
+  shoe and dynamics randomization, check the shod share of training resets,
+  model error on shod and bare replay windows, and standing and tracking in
+  the profile-shoe gauntlet (`ms-evaluate-stress`, `ms-evaluate-contact-quality
+  --shoe`). Validate checkpoint resume and export when those paths change.
 - Use scratch probes or assertions to investigate invariants, then remove
   temporary code before committing. Reusable training, evaluation and export
   commands belong in the normal runtime package, not a parallel test system.
@@ -208,7 +215,7 @@ ephemeral working copies, not backups.
   - Verified hosts with `reliability > 0.98`, `inet_down > 500`, `inet_up > 200`.
   - Storage cap: `storage_cost <= 0.25` ($/GB-month). Right-size `--disk` to
     workload need (**60–80 GB** for single-GPU runs; **100–120 GB** only for
-    multi-run hosts or Stage 1 → Stage 1b reuse; never default to 200 GB).
+    multi-run hosts or sequential runs; never default to 200 GB).
   - Bandwidth cap: `inet_down_cost <= 0.005` and `inet_up_cost <= 0.005` ($/GB)
     to avoid $0.012–$0.04/GB ingress/egress surcharges.
   - `dph_total` ceilings (with right-sized disk):
@@ -222,12 +229,11 @@ ephemeral working copies, not backups.
 
 - Match the GPU to each stage's measured VRAM and scaling:
   - Stage 1 full 4096-env CQ (peaks ~28.5 GB VRAM): `1× RTX 5090`.
-  - Stage 1b adapter: `1× RTX 5090`, or packed 1-per-GPU on a multi-GPU host.
   - Contact-quality CPU evaluation: run on spare training-host CPUs or spin up
     a CPU host briefly to batch-score saved checkpoints, then destroy it; do
     not keep a dedicated eval host idle between checkpoints.
-- Reuse an already-provisioned host across sequential stages (e.g. Stage 1 →
-  Stage 1b) or sequential seeds to avoid repeating 20–50 GB image/dataset pulls.
+- Reuse an already-provisioned host across sequential runs, fine-tunes
+  (`init_from`) or seeds to avoid repeating 20–50 GB image/dataset pulls.
 
 ### Continuous Hugging Face resume uploads
 
@@ -235,18 +241,21 @@ Follow `saving-training-artifacts` from the start of every training run so any
 preempted spot can resume cleanly on a different machine:
 
 - Before launching expensive work, create or reuse the private
-  `dollhouserobotics/super-adapter` model repository (`private=True`, verified
+  `dollhouserobotics/more-shoes` model repository (`private=True`, verified
   via `repo_info(...).private is True`) and create a dedicated `run/<run-id>`
   branch from a lightweight initialization revision. Upload `run.json` (code
   commit, resolved config, seeds, pinned dataset SHAs, resume command) and
   never push run checkpoints to `main`.
+  `dollhouserobotics/more-shoes` does not exist yet; create it only for an
+  authorized run. Earlier runs stay in `dollhouserobotics/super-adapter` and
+  `dollhouserobotics/dollhouse-g1-25dof-world-adapter`.
 - Upload every completed resumable checkpoint from the training process or a
   supervised uploader on the training machine — never rely on an end-of-run
   shell command or an agent check. Target **at most 10 minutes** between
   durable remote checkpoints (save + upload time), and record any larger
   recovery window and its reason.
 - Keep remote resumable checkpoints lean:
-  - For Stage 1 and Stage 1b, exclude multi-GB reconstructible
+  - Exclude multi-GB reconstructible
     replay buffers (`replay`) from Hugging Face uploads by
     default and refill replay on resume via the trainer's warm-up path; only
     include replay state when demonstrably required or explicitly requested,
@@ -307,7 +316,7 @@ bid, and migrating to a new spot:
    later to burn GPU and race on `run/<run-id>`, violating the
    one-coordinator-per-branch rule).
 3. Launch the replacement with `--cancel-unavail`, an explicit `--label`
-   (`sa-<run-id>`), and an idempotent `--onstart-cmd` that pulls the
+   (`ms-<run-id>`), and an idempotent `--onstart-cmd` that pulls the
    exact commit SHA from `latest.json` on `revision="run/<run-id>"`, verifies
    checksums and resumes training on the same branch. Verify the replacement
    reaches `running` and advances past the restored step.
