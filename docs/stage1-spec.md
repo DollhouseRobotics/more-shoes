@@ -4,19 +4,15 @@ Status: accepted Stage 1 tracker formulation for `more-shoes`.
 Last updated: 2026-12-08.
 
 `more-shoes` trains the Stage 1 motion tracker with shoe domain
-randomization. It descends from `gpc-mjlab` (branch
-`t3/world-adapter-shoe-ablations` at `75625da`) through `super-adapter`, and
-keeps `gpc-mjlab`'s model-based tracker trainer, push episodes and shoe
+randomization. It descends from `gpc-mjlab` at `75625da` and keeps `gpc-mjlab`'s model-based tracker trainer, push episodes and shoe
 randomization with one change: the Robo-GPC 16x7 FSQ bottleneck between the
 motion encoder and the decoder is replaced by SuperMimic's native continuous
 latent (see "Policy representation").
 
-The Stage 1b world adapter (AnyAdapter) and its ablations were removed on
-2026-12-08: a plain tracker trained with profile-shoe randomization matched or
-beat it in sneakers on the robot and in simulation
-([shoe-randomization-results.md](shoe-randomization-results.md)). The adapter
-and its records remain in
-[DollhouseRobotics/super-adapter](https://github.com/DollhouseRobotics/super-adapter).
+Decision (owner, 2026-12-08): shoe robustness comes from training-time shoe
+randomization alone. A tracker trained with profile-shoe randomization stands
+and tracks in sneakers on the robot and in simulation
+([shoe-randomization-results.md](shoe-randomization-results.md)).
 
 Because there are no discrete codes, the GPC Stage 1.5 consolidation, Stage 2
 token prior, CoLA tasks (joystick, crouch, safe-fall, get-down) and head
@@ -78,8 +74,7 @@ instead of `gpc-mjlab`'s Robo-GPC FSQ contract. `gpc-mjlab` chose SuperMimic's
 model-based policy optimization with Robo-GPC's discrete representation so
 that its tracker could teach a token prior; this repository drops that
 requirement. Every other Stage 1 setting is unchanged from `gpc-mjlab` at
-`75625da`. The super-adapter comparison of the two latents on the Phase 6 push
-arms is recorded in that repository.
+`75625da`.
 
 ## Confirmed method and teacher contract
 
@@ -1047,9 +1042,8 @@ Decision (owner, 2026-12-02): the deployment target is a tracker that stands
 stably in real sneakers with zero state-estimation observations, on the
 25-DoF policy interface (`fixed_joints = head_pan_joint, head_tilt_joint`) and
 the four-dataset union (`bones-15h-basic`, `bones-advanced`, `bones-floor`,
-`g1-getups`; `probe_share = 0`). These randomizers were introduced in
-`gpc-mjlab` as "Stage 1b domains" for a world adapter. They apply to a plain
-tracker unchanged. All are our adaptation, not SuperMimic or SHOES settings,
+`g1-getups`; `probe_share = 0`). These randomizers come from `gpc-mjlab`.
+All are our adaptation, not SuperMimic or SHOES settings,
 and all are off by default, so the defaults leave CQ training unchanged.
 
 | `Stage1Cfg` field | Effect | Context entries (`shoe_context` or own) |
@@ -1086,9 +1080,9 @@ This is our adaptation, not a SHOES paper or public-code setting. It comes from 
 stutter of 2026-12-04: the foot rolled over its front edge while the champion held 13–19 Nm of
 ankle torque. Native sim with toe −20 mm and drop 10–16 mm reproduces that behaviour.
 
-`gpc-mjlab`'s Phase 5 candidate `p5-ft-rocker45` (a world adapter) trained with
-`shoe_ranges = {toe_m: [−0.045, 0.04], drop_m: [0, 0.020]}`; its results are in
-super-adapter's `docs/world-adapter-shoe-ablations.md`. This range is not an accepted default.
+`gpc-mjlab`'s Phase 5 candidate `p5-ft-rocker45` trained with
+`shoe_ranges = {toe_m: [−0.045, 0.04], drop_m: [0, 0.020]}`. This range is not an accepted
+default.
 
 ### Shoe profile randomization (experiment, 2026-12-04)
 
@@ -1140,7 +1134,6 @@ are in `ms-evaluate-stress` (with a 1-tick delay), `ms-evaluate-contact-quality 
 `ms-evaluate-push --shoe`.
 
 The default `tip_m` range has no abrupt sole ends, and training on it lost robustness on the
-abrupt-edge hardware shoe (`gpc-mjlab` Phase 6, recorded in super-adapter's
-`docs/world-adapter-shoe-ablations.md`). `shoe_ranges = {tip_m: [−0.045, 0.06]}` (`EDGE_TIPS`)
+abrupt-edge hardware shoe (`gpc-mjlab` Phase 6). `shoe_ranges = {tip_m: [−0.045, 0.06]}` (`EDGE_TIPS`)
 restores it: about 25% of shoes end at the apex and about 45% keep a rocker longer than 40 mm.
 `EDGE_TIPS` is part of the shoe tracker recipe above; it is not the `Stage1Cfg` default.

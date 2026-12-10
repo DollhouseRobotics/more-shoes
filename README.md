@@ -11,11 +11,9 @@ robot: flat parametric soles or profile shoes with rockers, toe spring, heel
 bevels and soft midsoles, together with contact compliance, actuator friction,
 action delay and velocity kicks.
 
-A plain tracker trained this way stands and tracks in sneakers about as well
-as, or better than, a tracker with a learned world adapter
+A tracker trained this way stands and tracks in sneakers. A barefoot-trained
+tracker steps continuously and drifts by up to metres in most of them
 ([docs/shoe-randomization-results.md](docs/shoe-randomization-results.md)).
-The Stage 1b world-adapter work and its history are in
-[DollhouseRobotics/super-adapter](https://github.com/DollhouseRobotics/super-adapter).
 
 ## Documents
 
@@ -51,24 +49,22 @@ uv run ms-train-stage1 --motions data/motions --run-dir runs/<job> --iterations 
 `--set` takes `Stage1Cfg` fields as `key=json`. `fixed_joints` and
 `example_clips` take comma-separated names. Re-running `ms-train-stage1` with
 the same `--run-dir` resumes the native state and the same Miniverse run; the
-stored `config.json` is authoritative, and tracker run directories written by
-super-adapter resume too. Every policy checkpoint is exported, checked for
+stored `config.json` is authoritative. Every policy checkpoint is exported, checked for
 parity and published into the run directory as a Miniverse checkpoint with a
 motion switcher over example references. Watch runs with
 `uv run miniverse serve runs` (loopback only; see [AGENTS.md](AGENTS.md)).
 
 Runs upload no checkpoints to Hugging Face unless `hf_repo` is set. Use
-`hf_repo="dollhouserobotics/more-shoes"`: a private repository that does not
-exist yet and must be created first, following the `saving-training-artifacts`
-skill. Earlier runs are in `dollhouserobotics/super-adapter` (continuous latent)
-and `dollhouserobotics/dollhouse-g1-25dof-world-adapter` (`gpc-mjlab`, FSQ).
+`hf_repo="dollhouserobotics/more-shoes"`, the private model repository for this
+project; each run gets its own `run/<run-id>` branch (see the
+`saving-training-artifacts` skill). The two robot-tested trackers are there
+too, on `run/p6-push-tracker2` and `run/p7-push-tracker-shoedr`.
 
 ## Shoe tracker recipe
 
 The robot-tested shoe tracker is `p7-push-tracker-shoedr`: 20,000 iterations,
 seed 1, trained in `gpc-mjlab` at `8154492` with the FSQ latent
-(`dollhouserobotics/dollhouse-g1-25dof-world-adapter`, branch
-`run/p7-push-tracker-shoedr`). On this repository's continuous latent the same
+(`dollhouserobotics/more-shoes`, branch `run/p7-push-tracker-shoedr`). On this repository's continuous latent the same
 recipe is:
 
 ```bash
@@ -81,9 +77,8 @@ uv run ms-train-stage1 --motions data/motions --run-dir runs/shoe-tracker --iter
 
 with `data/motions` prepared from all four datasets as in the quick start.
 Push episodes (`push_share` 0.2 and the rest of the push curriculum) and
-`nominal_physics=false` are the defaults. Apart from the removed world-adapter
-fields, the resolved configuration differs from `p7-push-tracker-shoedr`'s only
-in `latent_dim` (32, the continuous latent), `resume_interval` (1000 instead of
+`nominal_physics=false` are the defaults. The resolved configuration differs
+from `p7-push-tracker-shoedr`'s only in `latent_dim` (32, the continuous latent), `resume_interval` (1000 instead of
 500; no effect on training) and the Hugging Face target. Add
 `hf_repo=...` for durable checkpoints on rented GPUs.
 
@@ -110,3 +105,7 @@ Read [AGENTS.md](AGENTS.md) for the package layout, ownership boundaries and
 validation policy. Do not add or commit unit tests. Validate through
 reproducible execution and short training/evaluation runs, and report
 unavailable checks honestly.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).

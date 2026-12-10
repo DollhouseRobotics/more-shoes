@@ -4,9 +4,8 @@
 
 This report measures how the latest Stage 1 tracker behaves, without any
 retraining, when the Dollhouse G1 wears parametric shoes. It is the measurement
-step before deciding whether shoe domain randomization or an AnyAdapter-style
-adapter is needed. Nothing was trained. (Both were later tried; shoe
-randomization alone was enough, see
+step before deciding whether shoe domain randomization is needed. Nothing was
+trained. (Shoe randomization was later trained, see
 [shoe-randomization-results.md](shoe-randomization-results.md).)
 
 ## Setup

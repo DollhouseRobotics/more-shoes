@@ -3,25 +3,22 @@
 This summarizes the shoe-relevant results of the 2026-12-07 simulation
 evaluation for two trackers: the barefoot-trained `p6_push_tracker2` and the
 shoe-randomized `p7_push_tracker_shoedr`. The second is the shoe tracker
-deployed on g1-2. Both are plain Stage 1 trackers with no adapter.
+deployed on g1-2. Both are plain Stage 1 trackers.
 
-The full report, its tables and the raw per-window and per-rollout files are in
-`runs/policy-eval-2026-12-07/` of
-[DollhouseRobotics/super-adapter](https://github.com/DollhouseRobotics/super-adapter)
-(local clone, not in Git). That report also compares two world-adapter arms,
-which this summary leaves out.
+The full report, its tables and the raw per-window and per-rollout files are
+kept in a local run archive (`runs/policy-eval-2026-12-07/`), not in Git.
 
 ## Policies
 
 Both policies are `gpc-mjlab` trackers with the **FSQ** latent (16 scalars,
-seven levels), not this repository's continuous latent. They are stored in the
-private Hugging Face model repository
-`dollhouserobotics/dollhouse-g1-25dof-world-adapter`.
+seven levels), not this repository's continuous latent. Their policy
+checkpoints are on the private Hugging Face model repository
+`dollhouserobotics/more-shoes`, one branch each.
 
 | Policy | Branch | Step | Payload commit | `policy_*.pt` SHA-256 | Training |
 | --- | --- | ---: | --- | --- | --- |
-| `p6_push_tracker2` | `run/p6-push-tracker2` | 10,000 | `0aa1ae862f4f09a0d947180893077945f7af1cdf` | `4b5e84bbdc3f97d8…` | Push episodes, barefoot, default physics randomization |
-| `p7_push_tracker_shoedr` | `run/p7-push-tracker-shoedr` | 20,000 | `14f8327b292ef1eea04f48fc99108048b696db7f` | `37eadf012da9c7a7…` | Push episodes, profile shoes (`shoe_probability` 0.75, `EDGE_TIPS`), shoe solref, actuator friction, 0–2 tick action delay, 0.6 m/s velocity kicks |
+| `p6_push_tracker2` | `run/p6-push-tracker2` | 10,000 | `f27c59642a4f1321e013bce6e23bfdf9626a91e3` | `4b5e84bbdc3f97d8…` | Push episodes, barefoot, default physics randomization |
+| `p7_push_tracker_shoedr` | `run/p7-push-tracker-shoedr` | 20,000 | `57b5009cd6474f6e8c4a74f369d6a8440e58888c` | `37eadf012da9c7a7…` | Push episodes, profile shoes (`shoe_probability` 0.75, `EDGE_TIPS`), shoe solref, actuator friction, 0–2 tick action delay, 0.6 m/s velocity kicks |
 
 The exact `p7_push_tracker_shoedr` settings and their launch on this
 repository are in the [README](../README.md#shoe-tracker-recipe).
@@ -43,8 +40,9 @@ Caveats:
 
 ## Protocol
 
-- Simulator: native double-precision MuJoCo 3.16.0, run through
-  `DollhouseRobotics/super-adapter` at `dd222cf`, FP32 inference with TF32 off.
+- Simulator: native double-precision MuJoCo 3.16.0, run through this
+  repository's evaluation code at `dd222cf` (before the package rename), FP32
+  inference with TF32 off.
 - Motions: all four datasets, prepared with `--zero-joints head_pan_joint
   head_tilt_joint` (24,467 clips, 55.77 h): `bones-15h-basic` (`940f7173`),
   `bones-advanced` (`230a5580`), `bones-floor` (`164c84a2`) and `g1-getups`

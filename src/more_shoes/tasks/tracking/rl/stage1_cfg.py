@@ -8,23 +8,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, fields
 
-# Stage 1b world-adapter fields that super-adapter stored in every config.json;
-# tracker runs from there are loaded without them (Stage1Cfg.from_stored).
-LEGACY_ADAPTER_FIELDS = (
-  "adapter_type",
-  "base_checkpoint",
-  "adapter_history",
-  "adapter_latent_dim",
-  "adapter_rank",
-  "adapter_alpha",
-  "adapter_lr",
-  "wm_mode",
-  "detach_adapter_latent",
-  "id_model_window",
-  "id_model_batches",
-  "id_model_batch_size",
-  "id_model_widths",
-)
 TUPLE_FIELDS = ("actor_betas", "example_clips", "reference_offsets", "fixed_joints")
 
 
@@ -168,17 +151,9 @@ class Stage1Cfg:
   @classmethod
   def from_stored(cls, stored: dict) -> Stage1Cfg:
     """A run directory's ``config.json``. Runs from before push episodes trained
-    without them. Tracker configs written by super-adapter carry the removed
-    Stage 1b fields, which are dropped; a world-adapter config is refused."""
+    without them."""
     stored = dict(stored)
     stored.setdefault("push_share", 0.0)
-    if stored.get("adapter_type"):
-      raise ValueError(
-        f"config is a Stage 1b {stored['adapter_type']!r} world-adapter run; "
-        "use DollhouseRobotics/super-adapter"
-      )
-    for key in LEGACY_ADAPTER_FIELDS:
-      stored.pop(key, None)
     known = {f.name for f in fields(cls)}
     unknown = sorted(set(stored) - known)
     if unknown:

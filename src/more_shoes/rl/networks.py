@@ -109,18 +109,10 @@ def tracker_latent_dim(cfg: dict) -> int:
 
 
 def build_tracker_from_state(state: dict, device: str = "cpu") -> Tracker:
-  """Reconstruct a saved Stage 1 ``Tracker`` (EMA weights when present).
-
-  Stage 1b world-adapter checkpoints from super-adapter carry an ``adapter_type``
-  and extra modules; they are not supported here."""
+  """Reconstruct a saved Stage 1 ``Tracker`` (EMA weights when present)."""
   from more_shoes.tasks.tracking.mdp import observations as O
 
   cfg = state["cfg"]
-  if cfg.get("adapter_type"):
-    raise ValueError(
-      f"checkpoint is a Stage 1b {cfg['adapter_type']!r} world adapter; load it with "
-      "DollhouseRobotics/super-adapter"
-    )
   j = O.PolicyJoints.from_stage1(cfg, device)
   model = Tracker(
     j.encoder_dim, j.history_dim, j.num, joints=j, latent_dim=tracker_latent_dim(cfg)

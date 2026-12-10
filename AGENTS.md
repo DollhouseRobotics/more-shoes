@@ -6,11 +6,8 @@ This repository (`more-shoes`) trains the Stage 1 motion tracker with shoe
 domain randomization: SuperMimic's continuous 32-D tanh-bounded latent,
 model-based BPTT, the CQ rewards and push-recovery episodes, with randomized
 flat and profile shoes, contact compliance, actuator friction, action delay and
-velocity kicks. It descends from `gpc-mjlab` (FSQ latent) through
-`super-adapter`, which keeps the Stage 1b world adapter
-([DollhouseRobotics/super-adapter](https://github.com/DollhouseRobotics/super-adapter)).
-World adapters, Stage 1.5, the Stage 2 token prior, CoLA tasks and the head
-model are out of scope here.
+velocity kicks. It descends from `gpc-mjlab` (FSQ latent). Stage 1.5, the
+Stage 2 token prior, CoLA tasks and the head model are out of scope here.
 
 Read [the training specification](docs/stage1-spec.md) before changing
 training behavior. Preserve accepted decisions and distinguish paper settings,
@@ -57,7 +54,7 @@ and [tracking task](https://github.com/mujocolab/mjlab/tree/dcdf6ce519abfd2ea45e
 - Use MJLab's `mjlab.tasks` plugin entry-point group and task registry where
   compatible. Its default RSL-RL PPO runner is not our Stage 1 algorithm. Use
   a project-owned training entry point when needed; do not force model-based
-  training or prior supervision into a PPO-shaped adapter.
+  training or prior supervision into PPO's runner interface.
 - Keep CLI files thin and configuration explicit. Reuse upstream helpers when
   they satisfy the selected contract. Do not build a general framework, add
   pass-through wrappers or create catch-all utility modules.
@@ -246,9 +243,8 @@ preempted spot can resume cleanly on a different machine:
   branch from a lightweight initialization revision. Upload `run.json` (code
   commit, resolved config, seeds, pinned dataset SHAs, resume command) and
   never push run checkpoints to `main`.
-  `dollhouserobotics/more-shoes` does not exist yet; create it only for an
-  authorized run. Earlier runs stay in `dollhouserobotics/super-adapter` and
-  `dollhouserobotics/dollhouse-g1-25dof-world-adapter`.
+  Earlier runs, including the two robot-tested `gpc-mjlab` trackers, are on
+  their own branches of the same repository.
 - Upload every completed resumable checkpoint from the training process or a
   supervised uploader on the training machine — never rely on an end-of-run
   shell command or an agent check. Target **at most 10 minutes** between
